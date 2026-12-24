@@ -209,6 +209,7 @@ jobs:
               amount: price.unit_amount, currency: price.currency,
               payment_method: 'pm_card_visa',
               confirm: true,
+              payment_method_options: { card: { request_three_d_secure: 'automatic' } },
               return_url: 'https://example.com/return',
               payment_method_types: ['card']
             });
@@ -222,7 +223,7 @@ jobs:
             assert.equal(refund.status, 'succeeded');
             console.log('Stripe sandbox payment and full refund verified');
           }
-          main().catch((err) => { const allowed = ['parameter_unknown', 'parameter_missing', 'payment_intent_authentication_failure', 'card_declined', 'payment_intent_unexpected_state', 'payment_method_unactivated', 'account_invalid', 'permission_denied', 'api_key_expired', 'resource_missing', 'invalid_request_error', 'payment_method_provider_decline', 'payment_method_invalid_parameter', 'account_country_invalid_address', 'payment_method_not_available', 'ERR_ASSERTION']; console.error('Stripe sandbox validation failed at: ' + stage + ' (' + (allowed.includes(err.code) ? err.code : 'OTHER') + '; type=' + (['StripeInvalidRequestError','StripeCardError','StripePermissionError','StripeAuthenticationError','StripeAPIError','StripeConnectionError','StripeRateLimitError'].includes(err.type) ? err.type : 'OTHER') + '; status=' + (Number.isInteger(err.statusCode) ? err.statusCode : 0) + ')'); process.exitCode = 1; });
+          main().catch((err) => { const allowed = ['parameter_unknown', 'parameter_missing', 'payment_intent_authentication_failure', 'card_declined', 'payment_intent_unexpected_state', 'payment_method_unactivated', 'account_invalid', 'permission_denied', 'api_key_expired', 'resource_missing', 'invalid_request_error', 'payment_method_provider_decline', 'payment_method_invalid_parameter', 'account_country_invalid_address', 'payment_method_not_available', 'ERR_ASSERTION']; console.error('Stripe sandbox validation failed at: ' + stage + ' (' + (allowed.includes(err.code) ? err.code : 'OTHER') + '; param=' + (['payment_method','payment_method_types','payment_method_options','return_url','currency','amount','confirm','customer','description'].includes(err.param) ? err.param : 'OTHER') + '; type=' + (['StripeInvalidRequestError','StripeCardError','StripePermissionError','StripeAuthenticationError','StripeAPIError','StripeConnectionError','StripeRateLimitError'].includes(err.type) ? err.type : 'OTHER') + '; status=' + (Number.isInteger(err.statusCode) ? err.statusCode : 0) + ')'); process.exitCode = 1; });
           NODE
 
   cdp-staging:
