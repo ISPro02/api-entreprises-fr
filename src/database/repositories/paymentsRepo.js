@@ -64,6 +64,8 @@ class PaymentsRepository {
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
        ON CONFLICT (provider, external_id) DO UPDATE SET
          status = CASE WHEN payment_transactions.status IN ('refunded', 'disputed') OR (payment_transactions.status = 'completed' AND EXCLUDED.status IN ('pending', 'failed')) THEN payment_transactions.status ELSE EXCLUDED.status END,
+         amount_minor = CASE WHEN EXCLUDED.status = 'completed' AND payment_transactions.status IN ('pending', 'failed') THEN EXCLUDED.amount_minor ELSE payment_transactions.amount_minor END,
+         currency = CASE WHEN EXCLUDED.status = 'completed' AND payment_transactions.status IN ('pending', 'failed') THEN EXCLUDED.currency ELSE payment_transactions.currency END,
          credits_delta = CASE
            WHEN EXCLUDED.credits_delta <> 0 THEN EXCLUDED.credits_delta
            ELSE payment_transactions.credits_delta
@@ -151,7 +153,8 @@ class PaymentsRepository {
            tx_hash = COALESCE($5, tx_hash),
            error_reason = $6,
            settled_at = CASE WHEN $4::varchar = 'settled' THEN NOW() ELSE settled_at END
-       WHERE network = $1 AND payer_address = $2 AND nonce = $3`,
+       WHERE network = $1 AND payer_address = $2 AND nonce = $3
+         AND status <> 'settled'`,
       [
         network,
         payerAddress.toLowerCase(),
