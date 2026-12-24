@@ -165,3 +165,50 @@ describe('MCP Server Security & Policy', () => {
     assert.equal(callCount, 2);
   });
 });
+
+describe('MCP budget reservation regression', () => {
+  it('conserve le budget après une erreur réseau post-signature', async () => {
+    let calls = 0;
+    const mcp = createMcpServerInstance({
+      env: {
+        API_BASE_URL: 'https://api.example.com',
+        MCP_ALLOW_AUTO_PAY: 'true',
+        MCP_ALLOWED_PAY_TO: PAY_TO,
+        MCP_EVM_PRIVATE_KEY: DUMMY_KEY,
+        MCP_MAX_PAYMENT_USDC: '0.15',
+        MCP_MAX_CUMULATIVE_USDC: '0.15',
+      },
+      signerOverride: { signPayment: async () => ({ 'PAYMENT-SIGNATURE': 'simulated' }) },
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 2) throw new Error('Connection lost after transmission');
+        return makeJsonResponse({
+          x402Version: 2,
+          accepts: [{
+            scheme: 'exact',
+            network: NETWORKS.BASE_MAINNET.caip2,
+            amount: '150000',
+            asset: NETWORKS.BASE_MAINNET.usdcAddress,
+            payTo: PAY_TO,
+            maxTimeoutSeconds: 60,
+          }],
+        }, 402);
+      },
+    });
+    await mcp.verifyFrenchCompany({ query: '552032534' });
+    assert.equal(mcp.policy.spentAtomic, 150000n);
+    await mcp.verifyFrenchCompany({ query: '552032534' });
+    assert.equal(calls, 3);
+    assert.equal(mcp.policy.spentAtomic, 150000n);
+  });
+
+  it('refuse les réservations négatives, nulles et hors plafond', () => {
+    const mcp = createMcpServerInstance({
+      env: { API_BASE_URL: 'https://api.example.com', MCP_ALLOWED_PAY_TO: PAY_TO },
+    });
+    for (const amount of [-1n, 0n, 150001n, 1]) {
+      assert.throws(() => mcp.policy.reserve(amount));
+    }
+    assert.equal(mcp.policy.spentAtomic, 0n);
+  });
+});
