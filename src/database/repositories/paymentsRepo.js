@@ -147,10 +147,10 @@ class PaymentsRepository {
   async finalizeX402Transaction({ network, payerAddress, nonce, status, txHash = null, errorReason = null }) {
     await this.pool.query(
       `UPDATE x402_transactions
-       SET status = $4,
+       SET status = $4::varchar,
            tx_hash = COALESCE($5, tx_hash),
            error_reason = $6,
-           settled_at = CASE WHEN $4 = 'settled' THEN NOW() ELSE settled_at END
+           settled_at = CASE WHEN $4::varchar = 'settled' THEN NOW() ELSE settled_at END
        WHERE network = $1 AND payer_address = $2 AND nonce = $3`,
       [
         network,
