@@ -1,0 +1,156 @@
+'use strict';
+
+const { sha256Hex } = require('../utils/crypto');
+const { PaymentRequiredError } = require('../utils/errors');
+
+/**
+ * Contrôleurs REST pour la recherche et la consultation des entreprises françaises.
+ * Supporte la monétisation hybride :
+ *   - Si `req.auth` est présent (clé API valide) : débit atomique de crédits dans le ledger
+ *     AVANT l'appel, avec remboursement compensatoire automatique si erreur serveur 5xx.
+ *   - Sinon : géré par le middleware x402 (USDC sur Base via Coinbase CDP).
+ */
+function createCompanyControllers({
+  config,
+  companiesService,
+  creditsRepo,
+  usageRepo,
+}) {
+  async function searchPreview(req, res, next) {
+    const start = Date.now();
+    try {
+      const { q, limit } = req.validated.query;
+      const { payload, cacheHit, queryType } = await companiesService.searchPreview(q, limit);
+
+      res.setHeader('X-Cache', cacheHit ? 'HIT' : 'MISS');
+      res.setHeader('X-Payment-Method', 'free');
+      res.status(200).json(payload);
+
+      if (usageRepo) {
+        usageRepo
+          .recordUsage({
+            accountId: req.auth?.accountId || null,
+            apiKeyId: req.auth?.apiKeyId || null,
+            requestId: req.id,
+            method: req.method,
+            endpoint: '/api/companies/search',
+            paymentMethod: 'free',
+            statusCode: 200,
+            cacheHit,
+            latencyMs: Date.now() - start,
+            queryType,
+            clientIpHash: req.ip ? sha256Hex(req.ip) : null,
+          })
+          .catch(() => {});
+      }
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async function lookupCompany(req, res, next) {
+    const start = Date.now();
+    const { q } = req.validated.query;
+    const isCreditAuth = Boolean(req.auth);
+    const creditCost = config.CREDITS_PER_COMPANY_LOOKUP;
+    let debited = false;
+    let remainingCredits = null;
+
+    try {
+      // Parcours Crédits (clé API authentifiée)
+      if (isCreditAuth) {
+        if (!creditsRepo) {
+          throw new PaymentRequiredError('Système de crédits indisponible.');
+        }
+
+        const debit = await creditsRepo.debitCredits({
+          accountId: req.auth.accountId,
+          amount: creditCost,
+          requestId: req.id,
+          description: 'Consultation /api/company',
+        });
+
+        if (debit.insufficient) {
+          throw new PaymentRequiredError('Solde de crédits insuffisant.', {
+            required_credits: creditCost,
+            available_credits: debit.balance,
+            checkout_endpoint: 'POST /api/stripe/checkout',
+          });
+        }
+
+        debited = debit.applied;
+        remainingCredits = debit.balance;
+      }
+
+      const { payload, cacheHit, queryType } = await companiesService.lookupCompany(q);
+
+      res.setHeader('X-Cache', cacheHit ? 'HIT' : 'MISS');
+      res.setHeader('X-Payment-Method', isCreditAuth ? 'credits' : 'x402');
+      if (remainingCredits !== null) {
+        res.setHeader('X-Credits-Remaining', String(remainingCredits));
+      }
+
+      res.status(200).json(payload);
+
+      if (usageRepo) {
+        usageRepo
+          .recordUsage({
+            accountId: req.auth?.accountId || null,
+            apiKeyId: req.auth?.apiKeyId || null,
+            requestId: req.id,
+            method: req.method,
+            endpoint: '/api/company',
+            paymentMethod: isCreditAuth ? 'credits' : 'x402',
+            statusCode: 200,
+            cacheHit,
+            latencyMs: Date.now() - start,
+            queryType,
+            clientIpHash: req.ip ? sha256Hex(req.ip) : null,
+          })
+          .catch(() => {});
+      }
+    } catch (err) {
+      // Ne jamais facturer une erreur client (400/404) ou serveur (5xx)
+      if (debited && creditsRepo && req.auth) {
+        try {
+          await creditsRepo.refundFailedUsage({
+            accountId: req.auth.accountId,
+            amount: creditCost,
+            requestId: req.id,
+            reason: `Annulation débit (${err.code || 'ERROR'})`,
+          });
+        } catch {
+          // Journalisé via le pool/error handler
+        }
+      }
+
+      if (usageRepo) {
+        usageRepo
+          .recordUsage({
+            accountId: req.auth?.accountId || null,
+            apiKeyId: req.auth?.apiKeyId || null,
+            requestId: req.id,
+            method: req.method,
+            endpoint: '/api/company',
+            paymentMethod: isCreditAuth ? 'credits' : 'none',
+            statusCode: err.statusCode || 500,
+            cacheHit: false,
+            latencyMs: Date.now() - start,
+            clientIpHash: req.ip ? sha256Hex(req.ip) : null,
+          })
+          .catch(() => {});
+      }
+
+      next(err);
+    }
+  }
+
+  return {
+    searchPreview,
+    lookupCompany,
+  };
+}
+
+module.exports = {
+  createCompanyControllers,
+};

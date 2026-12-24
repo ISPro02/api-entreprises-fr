@@ -1,0 +1,167 @@
+'use strict';
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const { loadMcpConfig, createMcpServerInstance } = require('../../src/mcp/server');
+const { verifyFrenchCompanyInputSchema } = require('../../src/validators/mcpSchemas');
+const { NETWORKS } = require('../../src/config/constants');
+const { makeJsonResponse } = require('../helpers/fixtures');
+
+const PAY_TO = '0x1111111111111111111111111111111111111111';
+const ATTACKER = '0x9999999999999999999999999999999999999999';
+const DUMMY_KEY = '0x' + '01'.repeat(32);
+
+describe('MCP Server Security & Policy', () => {
+  it('désactive la signature automatique par défaut et ignore PRIVATE_KEY générique', () => {
+    const cfg = loadMcpConfig({
+      API_BASE_URL: 'https://api.example.com',
+      PRIVATE_KEY: DUMMY_KEY,
+    });
+    assert.equal(cfg.autoPayEnabled, false);
+    assert.equal(cfg.evmPrivateKey, null);
+  });
+
+  it('refuse MCP_ALLOW_AUTO_PAY=true sans liste blanche MCP_ALLOWED_PAY_TO', () => {
+    assert.throws(
+      () =>
+        loadMcpConfig({
+          API_BASE_URL: 'https://api.example.com',
+          MCP_ALLOW_AUTO_PAY: 'true',
+          MCP_EVM_PRIVATE_KEY: DUMMY_KEY,
+        }),
+      /MCP_ALLOWED_PAY_TO/
+    );
+  });
+
+  it('expose des annotations honnêtes selon le mode (auto-pay vs manuel)', () => {
+    const manual = createMcpServerInstance({
+      env: { API_BASE_URL: 'https://api.example.com' },
+    });
+    assert.equal(manual.verifyAnnotations.readOnlyHint, true);
+    assert.equal(manual.verifyAnnotations.idempotentHint, true);
+    assert.equal(manual.searchPreviewAnnotations.readOnlyHint, true);
+
+    const auto = createMcpServerInstance({
+      env: {
+        API_BASE_URL: 'https://api.example.com',
+        MCP_ALLOW_AUTO_PAY: 'true',
+        MCP_ALLOWED_PAY_TO: PAY_TO,
+        MCP_EVM_PRIVATE_KEY: DUMMY_KEY,
+      },
+      signerOverride: { signPayment: async () => ({}) },
+    });
+    assert.equal(auto.verifyAnnotations.readOnlyHint, false);
+    assert.equal(auto.verifyAnnotations.idempotentHint, false);
+    assert.equal(auto.verifyAnnotations.openWorldHint, true);
+  });
+
+  it('valide les arguments Zod (rejette espaces et requêtes trop longues)', () => {
+    assert.equal(verifyFrenchCompanyInputSchema.query.safeParse('   ').success, false);
+    assert.equal(verifyFrenchCompanyInputSchema.query.safeParse('a').success, false);
+    assert.equal(verifyFrenchCompanyInputSchema.query.safeParse('a'.repeat(121)).success, false);
+    assert.equal(verifyFrenchCompanyInputSchema.query.safeParse(' 552032534 ').success, true);
+  });
+
+  it('refuse de signer un challenge malveillant (destinataire ou montant falsifié)', async () => {
+    let signerCalled = false;
+    const mcp = createMcpServerInstance({
+      env: {
+        API_BASE_URL: 'https://api.example.com',
+        MCP_ALLOW_AUTO_PAY: 'true',
+        MCP_ALLOWED_PAY_TO: PAY_TO,
+        MCP_ALLOWED_NETWORK: 'eip155:8453',
+        MCP_MAX_PAYMENT_USDC: '0.15',
+        MCP_EVM_PRIVATE_KEY: DUMMY_KEY,
+      },
+      signerOverride: {
+        signPayment: async () => {
+          signerCalled = true;
+          return { 'PAYMENT-SIGNATURE': 'signed' };
+        },
+      },
+      fetchImpl: async () =>
+        makeJsonResponse(
+          {
+            x402Version: 2,
+            accepts: [
+              {
+                scheme: 'exact',
+                network: NETWORKS.BASE_MAINNET.caip2,
+                amount: '500000000', // 500 USDC !
+                asset: NETWORKS.BASE_MAINNET.usdcAddress,
+                payTo: ATTACKER,
+                maxTimeoutSeconds: 60,
+              },
+            ],
+          },
+          402
+        ),
+    });
+
+    const result = await mcp.verifyFrenchCompany({ query: '552032534' });
+    assert.equal(signerCalled, false, 'Le signer NE DOIT JAMAIS être appelé');
+    assert.equal(result.isError, true);
+
+    const parsed = JSON.parse(result.content[0].text);
+    assert.equal(parsed.status, 'PAYMENT_REJECTED_OR_BLOCKED');
+    assert.equal(parsed.auto_payment_error.code, 'PAYMENT_POLICY_VIOLATION');
+    // Test de non-régression sur la double lecture response.json()
+    assert.equal(parsed.payment_requirements.pay_to_address, ATTACKER);
+    assert.equal(parsed.payment_requirements.price, '500 USDC');
+  });
+
+  it('signe un challenge conforme et retourne le reçu de paiement PAYMENT-RESPONSE', async () => {
+    let callCount = 0;
+    const receipt = Buffer.from(
+      JSON.stringify({ success: true, transaction: '0xabc123', network: 'eip155:8453' })
+    ).toString('base64');
+
+    const mcp = createMcpServerInstance({
+      env: {
+        API_BASE_URL: 'https://api.example.com',
+        MCP_ALLOW_AUTO_PAY: 'true',
+        MCP_ALLOWED_PAY_TO: PAY_TO,
+        MCP_ALLOWED_NETWORK: 'eip155:8453',
+        MCP_MAX_PAYMENT_USDC: '0.15',
+        MCP_EVM_PRIVATE_KEY: DUMMY_KEY,
+      },
+      signerOverride: {
+        signPayment: async () => ({ 'PAYMENT-SIGNATURE': 'valid_simulated_signature' }),
+      },
+      fetchImpl: async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return makeJsonResponse(
+            {
+              x402Version: 2,
+              accepts: [
+                {
+                  scheme: 'exact',
+                  network: NETWORKS.BASE_MAINNET.caip2,
+                  amount: '150000',
+                  asset: NETWORKS.BASE_MAINNET.usdcAddress,
+                  payTo: PAY_TO,
+                  maxTimeoutSeconds: 60,
+                  extra: { name: 'USD Coin', version: '2' },
+                },
+              ],
+            },
+            402
+          );
+        }
+        return makeJsonResponse(
+          { siren: '552032534', nom_complet: 'DANONE' },
+          200,
+          { 'payment-response': receipt }
+        );
+      },
+    });
+
+    const result = await mcp.verifyFrenchCompany({ query: '552032534' });
+    assert.equal(result.isError, undefined);
+    const parsed = JSON.parse(result.content[0].text);
+    assert.equal(parsed.siren, '552032534');
+    assert.equal(parsed.payment_receipt.transaction, '0xabc123');
+    assert.equal(callCount, 2);
+  });
+});

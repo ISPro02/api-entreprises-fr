@@ -1,0 +1,278 @@
+'use strict';
+
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const request = require('supertest');
+const Stripe = require('stripe');
+const { createApp } = require('../../src/app');
+const { UsersRepository } = require('../../src/database/repositories/usersRepo');
+const { CreditsRepository } = require('../../src/database/repositories/creditsRepo');
+const { createTestDatabase } = require('../helpers/testDb');
+
+const TEST_PEPPER = 'test-pepper-secret-minimum-32-characters-long';
+const TEST_WEBHOOK_SECRET = 'whsec_test_simulated_only_never_real_12345';
+const TEST_PACKS = JSON.stringify([
+  {
+    id: 'starter',
+    label: 'Pack Starter',
+    credits: 50,
+    stripePriceId: 'price_test_starter',
+    currency: 'eur',
+    amountMinor: 900,
+  },
+]);
+
+function signStripeTestPayload(payloadObj) {
+  const payload = JSON.stringify(payloadObj);
+  const header = Stripe.webhooks.generateTestHeaderString({
+    payload,
+    secret: TEST_WEBHOOK_SECRET,
+  });
+  return { payload, header };
+}
+
+describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
+  let dbCtx;
+  let appCtx;
+  let apiKey;
+  let accountId;
+  let creditsRepo;
+  let mockStripe;
+
+  beforeEach(async () => {
+    dbCtx = await createTestDatabase();
+    const usersRepo = new UsersRepository(dbCtx.pool, TEST_PEPPER);
+    creditsRepo = new CreditsRepository(dbCtx.pool);
+    const created = await usersRepo.createUserWithAccountAndApiKey({
+      email: 'billing@test.local',
+      keyMode: 'test',
+    });
+    apiKey = created.apiKey;
+    accountId = created.accountId;
+
+    const realStripeForCrypto = new Stripe('sk_test_simulated_only_not_real');
+    mockStripe = {
+      webhooks: realStripeForCrypto.webhooks,
+      checkout: {
+        sessions: {
+          create: async (params) => ({
+            id: 'cs_test_session_123',
+            url: 'https://checkout.stripe.com/c/pay/cs_test_session_123',
+            amount_total: 900,
+            currency: 'eur',
+            customer: 'cus_test_123',
+            metadata: params.metadata,
+          }),
+        },
+      },
+    };
+
+    appCtx = createApp({
+      env: {
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        NETWORK: 'base-sepolia',
+        PUBLIC_BASE_URL: 'https://api.test.local',
+        API_KEY_PEPPER: TEST_PEPPER,
+        STRIPE_SECRET_KEY: 'sk_test_simulated_only_not_real',
+        STRIPE_WEBHOOK_SECRET: TEST_WEBHOOK_SECRET,
+        STRIPE_CREDIT_PACKS_JSON: TEST_PACKS,
+      },
+      pool: dbCtx.pool,
+      usersRepo,
+      creditsRepo,
+      stripeClient: mockStripe,
+      syncFacilitatorOnStart: false,
+    });
+  });
+
+  afterEach(async () => {
+    await dbCtx.close();
+  });
+
+  it('crée une session Checkout authentifiée et bloque pack inconnu ou open redirect', async () => {
+    const noAuth = await request(appCtx.app)
+      .post('/api/stripe/checkout')
+      .send({ packId: 'starter' });
+    assert.equal(noAuth.status, 401);
+
+    const badPack = await request(appCtx.app)
+      .post('/api/stripe/checkout')
+      .set('X-API-Key', apiKey)
+      .send({ packId: 'unknown' });
+    assert.equal(badPack.status, 400);
+
+    const openRedirect = await request(appCtx.app)
+      .post('/api/stripe/checkout')
+      .set('X-API-Key', apiKey)
+      .send({ packId: 'starter', successUrl: 'https://evil.example/steal' });
+    assert.equal(openRedirect.status, 400);
+
+    const ok = await request(appCtx.app)
+      .post('/api/stripe/checkout')
+      .set('X-API-Key', apiKey)
+      .send({ packId: 'starter', quantity: 2 });
+    assert.equal(ok.status, 201);
+    assert.equal(ok.body.sessionId, 'cs_test_session_123');
+    assert.equal(ok.body.credits, 100);
+  });
+
+  it('rejette tout webhook sans signature ou avec signature invalide', async () => {
+    const noSig = await request(appCtx.app)
+      .post('/api/stripe/webhook')
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ id: 'evt_bad', type: 'checkout.session.completed' }));
+    assert.equal(noSig.status, 400);
+
+    const badSig = await request(appCtx.app)
+      .post('/api/stripe/webhook')
+      .set('Content-Type', 'application/json')
+      .set('Stripe-Signature', 't=123,v1=deadbeef')
+      .send(JSON.stringify({ id: 'evt_bad', type: 'checkout.session.completed' }));
+    assert.equal(badSig.status, 400);
+  });
+
+  it('crédite uniquement si payment_status === paid et reste strictement idempotent', async () => {
+    const unpaidEvent = {
+      id: 'evt_unpaid_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_test_unpaid',
+          payment_status: 'unpaid',
+          metadata: { account_id: accountId, credits: '50', pack_id: 'starter' },
+        },
+      },
+    };
+    const unpaid = signStripeTestPayload(unpaidEvent);
+    const rUnpaid = await request(appCtx.app)
+      .post('/api/stripe/webhook')
+      .set('Content-Type', 'application/json')
+      .set('Stripe-Signature', unpaid.header)
+      .send(unpaid.payload);
+    assert.equal(rUnpaid.status, 200);
+    assert.equal((await creditsRepo.getBalance(accountId)).balance, 0);
+
+    const paidEvent = {
+      id: 'evt_paid_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_test_paid_1',
+          payment_status: 'paid',
+          payment_intent: 'pi_test_1',
+          amount_total: 900,
+          currency: 'eur',
+          metadata: { account_id: accountId, credits: '50', pack_id: 'starter' },
+        },
+      },
+    };
+    const paid = signStripeTestPayload(paidEvent);
+
+    // Envoi concurrent du même webhook -> crédité exactement UNE fois
+    const [resA, resB] = await Promise.all([
+      request(appCtx.app)
+        .post('/api/stripe/webhook')
+        .set('Content-Type', 'application/json')
+        .set('Stripe-Signature', paid.header)
+        .send(paid.payload),
+      request(appCtx.app)
+        .post('/api/stripe/webhook')
+        .set('Content-Type', 'application/json')
+        .set('Stripe-Signature', paid.header)
+        .send(paid.payload),
+    ]);
+
+    assert.equal(resA.status, 200);
+    assert.equal(resB.status, 200);
+    assert.equal((await creditsRepo.getBalance(accountId)).balance, 50);
+    assert.equal(await creditsRepo.computeLedgerBalance(accountId), 50);
+  });
+
+  it('gère les échecs de paiement, les remboursements et les litiges', async () => {
+    // 1. Achat réussi de 50 crédits
+    const paid = signStripeTestPayload({
+      id: 'evt_paid_for_refund',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_test_ref_1',
+          payment_status: 'paid',
+          payment_intent: 'pi_ref_1',
+          amount_total: 1000,
+          currency: 'eur',
+          metadata: { account_id: accountId, credits: '50', pack_id: 'starter' },
+        },
+      },
+    });
+    await request(appCtx.app)
+      .post('/api/stripe/webhook')
+      .set('Content-Type', 'application/json')
+      .set('Stripe-Signature', paid.header)
+      .send(paid.payload);
+    assert.equal((await creditsRepo.getBalance(accountId)).balance, 50);
+
+    // 2. Remboursement partiel de 50% (500/1000) -> reprend 25 crédits
+    const refund = signStripeTestPayload({
+      id: 'evt_refund_1',
+      type: 'charge.refunded',
+      data: {
+        object: {
+          id: 'ch_test_1',
+          payment_intent: 'pi_ref_1',
+          amount: 1000,
+          amount_refunded: 500,
+          currency: 'eur',
+        },
+      },
+    });
+    const rRef = await request(appCtx.app)
+      .post('/api/stripe/webhook')
+      .set('Content-Type', 'application/json')
+      .set('Stripe-Signature', refund.header)
+      .send(refund.payload);
+    assert.equal(rRef.status, 200);
+    assert.equal((await creditsRepo.getBalance(accountId)).balance, 25);
+    assert.equal(await creditsRepo.computeLedgerBalance(accountId), 25);
+
+    // Remboursement cumulatif, puis événement ancien reçu hors ordre.
+    for (const [id, amount] of [['evt_full', 1000], ['evt_old', 500], ['evt_full_again', 1000]]) {
+      const signed = signStripeTestPayload({ id, type: 'charge.refunded', data: { object: {
+        id: 'ch_test_1', payment_intent: 'pi_ref_1', amount: 1000, amount_refunded: amount, currency: 'eur',
+      } } });
+      const result = await request(appCtx.app).post('/api/stripe/webhook')
+        .set('Content-Type', 'application/json').set('Stripe-Signature', signed.header).send(signed.payload);
+      assert.equal(result.status, 200);
+      assert.equal((await creditsRepo.getBalance(accountId)).balance, 0);
+      assert.equal(await creditsRepo.computeLedgerBalance(accountId), 0);
+    }
+
+    // 3. Paiement échoué
+    const fail = signStripeTestPayload({
+      id: 'evt_fail_1',
+      type: 'payment_intent.payment_failed',
+      data: {
+        object: {
+          id: 'pi_fail_1',
+          amount: 900,
+          currency: 'eur',
+          metadata: { account_id: accountId },
+          last_payment_error: { code: 'card_declined' },
+        },
+      },
+    });
+    const rFail = await request(appCtx.app)
+      .post('/api/stripe/webhook')
+      .set('Content-Type', 'application/json')
+      .set('Stripe-Signature', fail.header)
+      .send(fail.payload);
+    assert.equal(rFail.status, 200);
+
+    // 4. Historique des transactions accessible via API authentifiée
+    const history = await request(appCtx.app)
+      .get('/api/account/transactions')
+      .set('X-API-Key', apiKey);
+    assert.equal(history.status, 200);
+    assert.equal(history.body.credit_ledger.length, 3);
+  });
+});

@@ -1,0 +1,187 @@
+'use strict';
+
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const request = require('supertest');
+const { createApp } = require('../../src/app');
+const { createTestDatabase } = require('../helpers/testDb');
+const { UsersRepository } = require('../../src/database/repositories/usersRepo');
+const { CreditsRepository } = require('../../src/database/repositories/creditsRepo');
+const { DANONE_RECORD, makeJsonResponse } = require('../helpers/fixtures');
+
+const TEST_PEPPER = 'test-pepper-secret-minimum-32-characters-long';
+
+describe('REST Integration & Security', () => {
+  let dbCtx;
+  let appCtx;
+  let apiKey;
+  let accountId;
+  let creditsRepo;
+  let upstreamBehavior;
+
+  beforeEach(async () => {
+    dbCtx = await createTestDatabase();
+    const usersRepo = new UsersRepository(dbCtx.pool, TEST_PEPPER);
+    creditsRepo = new CreditsRepository(dbCtx.pool);
+    const created = await usersRepo.createUserWithAccountAndApiKey({
+      email: 'client@test.local',
+      keyMode: 'test',
+    });
+    apiKey = created.apiKey;
+    accountId = created.accountId;
+
+    upstreamBehavior = async () => makeJsonResponse({ results: [DANONE_RECORD], total_results: 1 });
+
+    appCtx = createApp({
+      env: {
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        NETWORK: 'base-sepolia',
+        X402_PAY_TO: '0x000000000000000000000000000000000000dEaD',
+        PRICE_USDC: '0.15',
+        PUBLIC_BASE_URL: 'https://api.test.local',
+        API_KEY_PEPPER: TEST_PEPPER,
+        RATE_LIMIT_GLOBAL_MAX: '50',
+        RATE_LIMIT_COMPANY_MAX: '20',
+      },
+      pool: dbCtx.pool,
+      usersRepo,
+      creditsRepo,
+      fetchImpl: (...args) => upstreamBehavior(...args),
+      syncFacilitatorOnStart: false,
+    });
+  });
+
+  afterEach(async () => {
+    await dbCtx.close();
+  });
+
+  it('expose les routes gratuites /health, /ready, / et /api/pricing avec en-têtes Helmet', async () => {
+    const h = await request(appCtx.app).get('/health');
+    assert.equal(h.status, 200);
+    assert.equal(h.body.status, 'ok');
+    assert.equal(h.headers['x-powered-by'], undefined);
+    assert.equal(h.headers['x-content-type-options'], 'nosniff');
+    assert.ok(h.headers['x-request-id']);
+
+    const r = await request(appCtx.app).get('/ready');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.checks.database, 'ok');
+
+    const root = await request(appCtx.app).get('/');
+    assert.equal(root.status, 200);
+    assert.equal(root.body.network_caip2, 'eip155:84532');
+
+    const pricing = await request(appCtx.app).get('/api/pricing');
+    assert.equal(pricing.status, 200);
+    assert.equal(pricing.body.pricing.x402.amountAtomic, '150000');
+  });
+
+  it('valide les entrées malformées (400) avant le middleware de paiement x402', async () => {
+    const missing = await request(appCtx.app).get('/api/company');
+    assert.equal(missing.status, 400);
+
+    const spaces = await request(appCtx.app).get('/api/company?q=%20%20%20');
+    assert.equal(spaces.status, 400);
+
+    const tooLong = await request(appCtx.app).get(`/api/company?q=${'a'.repeat(150)}`);
+    assert.equal(tooLong.status, 400);
+
+    // Paramètre dupliqué ?q=a&q=b -> Express passe un tableau -> rejeté en 400
+    const dup = await request(appCtx.app).get('/api/company?q=552032534&q=443061841');
+    assert.equal(dup.status, 400);
+  });
+
+  it('protège les comptes privés et rejette les clés API invalides (401)', async () => {
+    const noKey = await request(appCtx.app).get('/api/account/credits');
+    assert.equal(noKey.status, 401);
+
+    const badKey = await request(appCtx.app)
+      .get('/api/company?q=552032534')
+      .set('X-API-Key', 'ak_test_invalid_key');
+    assert.equal(badKey.status, 401);
+  });
+
+  it('facture via crédits API, renvoie X-Credits-Remaining et refuse si solde nul (402)', async () => {
+    const emptyRes = await request(appCtx.app)
+      .get('/api/company?q=552032534')
+      .set('Authorization', `Bearer ${apiKey}`);
+    assert.equal(emptyRes.status, 402);
+
+    await creditsRepo.applyEntry({
+      accountId,
+      delta: 2,
+      entryType: 'grant',
+      referenceType: 'test',
+      referenceId: 'grant-1',
+      idempotencyKey: 'test:grant-1',
+    });
+
+    const ok = await request(appCtx.app)
+      .get('/api/company?q=552032534')
+      .set('X-API-Key', apiKey);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.siren, '552032534');
+    assert.equal(ok.headers['x-credits-remaining'], '1');
+    assert.equal(ok.headers['x-payment-method'], 'credits');
+
+    const creditsRes = await request(appCtx.app)
+      .get('/api/account/credits')
+      .set('X-API-Key', apiKey);
+    assert.equal(creditsRes.status, 200);
+    assert.equal(creditsRes.body.credits, 1);
+    assert.equal(creditsRes.body.ledger_consistent, true);
+  });
+
+  it('recrédite automatiquement si le service amont échoue (502) après débit', async () => {
+    await creditsRepo.applyEntry({
+      accountId,
+      delta: 1,
+      entryType: 'grant',
+      referenceType: 'test',
+      referenceId: 'grant-refund',
+      idempotencyKey: 'test:grant-refund',
+    });
+
+    upstreamBehavior = async () => new Response('down', { status: 503 });
+
+    const failed = await request(appCtx.app)
+      .get('/api/company?q=552032534')
+      .set('X-API-Key', apiKey);
+    assert.equal(failed.status, 502);
+
+    const credits = await creditsRepo.getBalance(accountId);
+    assert.equal(credits.balance, 1);
+  });
+
+  it('expose un aperçu gratuit /api/companies/search et applique le rate limiting (429)', async () => {
+    const preview = await request(appCtx.app).get('/api/companies/search?q=Danone&limit=3');
+    assert.equal(preview.status, 200);
+    assert.equal(preview.body.results[0].siren, '552032534');
+
+    const tightApp = createApp({
+      env: {
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        NETWORK: 'base-sepolia',
+        RATE_LIMIT_SEARCH_MAX: '2',
+        PUBLIC_BASE_URL: 'https://api.test.local',
+      },
+      fetchImpl: () => makeJsonResponse({ results: [DANONE_RECORD], total_results: 1 }),
+      syncFacilitatorOnStart: false,
+    });
+
+    assert.equal((await request(tightApp.app).get('/api/companies/search?q=Danone')).status, 200);
+    assert.equal((await request(tightApp.app).get('/api/companies/search?q=Danone')).status, 200);
+    const limited = await request(tightApp.app).get('/api/companies/search?q=Danone');
+    assert.equal(limited.status, 429);
+    assert.equal(limited.body.error.code, 'RATE_LIMITED');
+  });
+
+  it('renvoie 404 JSON propre sur route inconnue et ne divulgue jamais de stack trace', async () => {
+    const unknown = await request(appCtx.app).get('/nonexistent');
+    assert.equal(unknown.status, 404);
+    assert.equal(unknown.body.error.code, 'NOT_FOUND');
+    assert.equal(unknown.body.stack, undefined);
+  });
+});
