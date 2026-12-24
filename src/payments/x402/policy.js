@@ -198,6 +198,9 @@ class X402PaymentPolicy {
    * @returns {() => void} fonction commit / rollback
    */
   reserve(amountAtomic) {
+    if (typeof amountAtomic !== 'bigint' || amountAtomic <= 0n || amountAtomic > this.maxPerRequestAtomic) {
+      throw new PaymentPolicyError('Montant de réservation hors limites.');
+    }
     if (this.spentAtomic + amountAtomic > this.maxCumulativeAtomic) {
       throw new PaymentPolicyError('Budget cumulé de session insuffisant pour cette opération.');
     }
