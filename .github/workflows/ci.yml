@@ -205,10 +205,25 @@ jobs:
             }
             console.log('Stripe test price and temporary unpaid checkout verified');
             stage = 'create unconfirmed sandbox payment intent';
-            const pending = await stripe.paymentIntents.create({
-              amount: price.unit_amount, currency: price.currency,
-              payment_method_types: ['card']
-            });
+            let pending;
+            try {
+              pending = await stripe.paymentIntents.create({
+                amount: price.unit_amount, currency: price.currency,
+                automatic_payment_methods: { enabled: true, allow_redirects: 'never' }
+              });
+            } catch (err) {
+              const msg = String(err.message || '');
+              const categories = [
+                [/minimum|maximum|too small|too large/i, 'amount constraint'],
+                [/capabilit|not activated|not enabled|not available/i, 'account capability'],
+                [/payment.method|automatic.payment/i, 'payment method configuration'],
+                [/api version|unknown parameter/i, 'API compatibility'],
+                [/account|business|country/i, 'account configuration'],
+                [/permission|restricted/i, 'credential permission']
+              ];
+              console.error('Stripe creation category: ' + (categories.find(([pattern]) => pattern.test(msg))?.[1] || 'unclassified'));
+              throw err;
+            }
             assert.equal(pending.livemode, false);
             stage = 'confirm sandbox payment intent';
             let intent;
