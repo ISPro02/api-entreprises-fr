@@ -256,9 +256,16 @@ jobs:
             assert.equal(intent.status, 'succeeded');
             assert.equal(intent.amount_received, 900);
             stage = 'refund sandbox payment';
-            const refund = await stripe.refunds.create({ payment_intent: intent.id });
+            let refund = await stripe.refunds.create({ payment_intent: intent.id }, { idempotencyKey: 'sandbox-refund-' + intent.id });
+            stage = 'verify sandbox refund mode and amount';
             assert.equal(refund.livemode, false);
             assert.equal(refund.amount, 900);
+            stage = 'await sandbox refund settlement';
+            for (let attempt = 0; attempt < 30 && refund.status === 'pending'; attempt++) {
+              await new Promise(resolve => setTimeout(resolve, 2000));
+              refund = await stripe.refunds.retrieve(refund.id);
+            }
+            console.log('Sandbox refund status: ' + (['succeeded', 'pending', 'failed', 'canceled', 'requires_action'].includes(refund.status) ? refund.status : 'unknown'));
             assert.equal(refund.status, 'succeeded');
             console.log('Stripe sandbox payment and full refund verified');
           }
