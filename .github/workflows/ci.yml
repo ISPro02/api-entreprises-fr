@@ -103,9 +103,17 @@ jobs:
           const assert = require('node:assert/strict');
           let stage = 'parse connection URL';
           async function main() {
-            const url = new URL(process.env.DATABASE_URL);
-            assert.equal(url.protocol, 'postgresql:');
+            const raw = (process.env.DATABASE_URL || '').trim();
+            stage = 'check secret presence';
+            assert.ok(raw);
+            stage = 'parse PostgreSQL URI';
+            const normalized = raw.replace(/^psql\s+/, '').replace(/^(['"])(.*)\1$/, '$2');
+            const url = new URL(normalized);
+            stage = 'check PostgreSQL protocol';
+            assert.ok(['postgresql:', 'postgres:'].includes(url.protocol));
+            stage = 'check Neon hostname';
             assert.ok(url.hostname.endsWith('.neon.tech'));
+            stage = 'check TLS mode';
             assert.ok(['require', 'verify-ca', 'verify-full', null].includes(url.searchParams.get('sslmode')));
             url.searchParams.delete('channel_binding');
             url.searchParams.delete('sslmode');
