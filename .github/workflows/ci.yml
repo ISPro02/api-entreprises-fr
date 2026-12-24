@@ -59,3 +59,15 @@ jobs:
 
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=high
+
+      - name: Validate PostgreSQL backup and restore
+        env:
+          PGPASSWORD: testpass
+        run: |
+          set -euo pipefail
+          docker exec -e PGPASSWORD=testpass ${{ job.services.postgres.id }} psql -U testuser -d entreprises_test -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS backup_probe (id integer PRIMARY KEY, payload text NOT NULL); INSERT INTO backup_probe VALUES (1, 'restore-check');"
+          docker exec ${{ job.services.postgres.id }} pg_dump -U testuser -Fc entreprises_test > "$RUNNER_TEMP/entreprises.dump"
+          docker exec ${{ job.services.postgres.id }} createdb -U testuser entreprises_restore
+          docker exec -i ${{ job.services.postgres.id }} pg_restore -U testuser -d entreprises_restore --exit-on-error < "$RUNNER_TEMP/entreprises.dump"
+          test "$(docker exec ${{ job.services.postgres.id }} psql -U testuser -d entreprises_restore -Atc 'SELECT payload FROM backup_probe WHERE id=1')" = restore-check
+          rm -f "$RUNNER_TEMP/entreprises.dump"
