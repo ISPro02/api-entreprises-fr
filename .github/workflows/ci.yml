@@ -209,7 +209,7 @@ jobs:
               amount: price.unit_amount, currency: price.currency,
               payment_method: 'pm_card_visa',
               confirm: true,
-              automatic_payment_methods: { enabled: false }
+              payment_method_types: ['card']
             });
             assert.equal(intent.livemode, false);
             assert.equal(intent.status, 'succeeded');
@@ -221,7 +221,7 @@ jobs:
             assert.equal(refund.status, 'succeeded');
             console.log('Stripe sandbox payment and full refund verified');
           }
-          main().catch((err) => { const allowed = ['parameter_unknown', 'parameter_missing', 'payment_intent_authentication_failure', 'card_declined', 'payment_intent_unexpected_state', 'payment_method_unactivated', 'account_invalid', 'ERR_ASSERTION']; console.error('Stripe sandbox validation failed at: ' + stage + ' (' + (allowed.includes(err.code) ? err.code : 'OTHER') + ')'); process.exitCode = 1; });
+          main().catch((err) => { const allowed = ['parameter_unknown', 'parameter_missing', 'payment_intent_authentication_failure', 'card_declined', 'payment_intent_unexpected_state', 'payment_method_unactivated', 'account_invalid', 'permission_denied', 'api_key_expired', 'resource_missing', 'invalid_request_error', 'ERR_ASSERTION']; console.error('Stripe sandbox validation failed at: ' + stage + ' (' + (allowed.includes(err.code) ? err.code : 'OTHER') + ')'); process.exitCode = 1; });
           NODE
 
   cdp-staging:
