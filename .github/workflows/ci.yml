@@ -257,9 +257,19 @@ jobs:
             assert.equal(intent.amount_received, 900);
             stage = 'refund sandbox payment';
             let refund = await stripe.refunds.create({ payment_intent: intent.id }, { idempotencyKey: 'sandbox-refund-' + intent.id });
-            stage = 'verify sandbox refund mode and amount';
-            assert.equal(refund.livemode, false);
+            stage = 'verify sandbox refund amount and payment linkage';
+            // Refund objects do not expose livemode consistently. Verify the
+            // linked charge and PaymentIntent instead, using test-only credentials.
             assert.equal(refund.amount, 900);
+            assert.equal(refund.currency, 'eur');
+            assert.equal(refund.payment_intent, intent.id);
+            assert.equal(typeof refund.charge, 'string');
+            stage = 'verify refunded charge sandbox mode';
+            const charge = await stripe.charges.retrieve(refund.charge);
+            assert.equal(charge.livemode, false);
+            assert.equal(charge.payment_intent, intent.id);
+            assert.equal(charge.currency, 'eur');
+            if (refund.livemode !== undefined) assert.equal(refund.livemode, false);
             stage = 'await sandbox refund settlement';
             for (let attempt = 0; attempt < 30 && refund.status === 'pending'; attempt++) {
               await new Promise(resolve => setTimeout(resolve, 2000));
