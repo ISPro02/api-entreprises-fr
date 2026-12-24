@@ -74,7 +74,8 @@ class X402PaymentPolicy {
     }
 
     const challenge = parsed.data;
-    const expectedHost = new URL(expectedTargetUrl).hostname.toLowerCase();
+    const expectedUrl = new URL(expectedTargetUrl);
+    const expectedHost = expectedUrl.hostname.toLowerCase();
 
     // Validation de l'origine ressource si fournie dans le challenge
     const resourceUrl =
@@ -87,9 +88,9 @@ class X402PaymentPolicy {
         throw new PaymentPolicyError('URL de ressource invalide dans le challenge x402.');
       }
       const resourceHost = parsedResource.hostname.toLowerCase();
-      if (resourceHost !== expectedHost) {
+      if (parsedResource.origin !== expectedUrl.origin || parsedResource.username || parsedResource.password) {
         throw new PaymentPolicyError(
-          `Hôte de ressource inattendu dans le challenge x402 (${resourceHost} != ${expectedHost}).`
+          'Hôte ou origine de ressource inattendu dans le challenge x402.'
         );
       }
       if (this.allowedHosts && !this.allowedHosts.includes(resourceHost)) {
