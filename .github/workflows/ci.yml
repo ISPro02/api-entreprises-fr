@@ -207,3 +207,45 @@ jobs:
           }
           main().catch(() => { console.error('Stripe sandbox validation failed at: ' + stage); process.exitCode = 1; });
           NODE
+
+  cdp-staging:
+    name: CDP authenticated Base Sepolia capability check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/refonte/stripe-x402-validation' && github.repository == 'ISPro02/api-entreprises-fr'
+    runs-on: ubuntu-latest
+    needs: quality-and-tests
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check authenticated facilitator without settlement
+        env:
+          CDP_API_KEY_ID: ${{ secrets.STAGING_CDP_API_KEY_ID }}
+          CDP_API_KEY_SECRET: ${{ secrets.STAGING_CDP_API_KEY_SECRET }}
+          X402_PAY_TO: ${{ secrets.STAGING_X402_PAY_TO }}
+          NETWORK: base-sepolia
+          NODE_ENV: test
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const { loadConfig } = require('./src/config/env');
+          const { createFacilitatorClient } = require('./src/payments/x402/cdpFacilitator');
+          let stage = 'validate sandbox configuration';
+          async function main() {
+            const config = loadConfig();
+            assert.equal(config.networkConfig.isTestnet, true);
+            assert.ok(config.CDP_API_KEY_ID && config.CDP_API_KEY_SECRET && config.X402_PAY_TO);
+            stage = 'authenticated supported request';
+            const client = createFacilitatorClient(config);
+            const supported = await client.getSupported();
+            stage = 'verify Base Sepolia exact scheme';
+            assert.ok(supported.kinds.some(k => k.network === 'eip155:84532' && k.scheme === 'exact' && k.x402Version === 2));
+            console.log('Authenticated CDP Base Sepolia x402 v2 capability verified');
+          }
+          main().catch(() => { console.error('CDP sandbox validation failed at: ' + stage); process.exitCode = 1; });
+          NODE
