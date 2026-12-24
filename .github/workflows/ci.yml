@@ -204,6 +204,21 @@ jobs:
               await stripe.checkout.sessions.expire(session.id);
             }
             console.log('Stripe test price and temporary unpaid checkout verified');
+            stage = 'confirm sandbox payment intent';
+            const intent = await stripe.paymentIntents.create({
+              amount: price.unit_amount, currency: price.currency,
+              payment_method: 'pm_card_visa', payment_method_types: ['card'],
+              confirm: true
+            });
+            assert.equal(intent.livemode, false);
+            assert.equal(intent.status, 'succeeded');
+            assert.equal(intent.amount_received, 900);
+            stage = 'refund sandbox payment';
+            const refund = await stripe.refunds.create({ payment_intent: intent.id });
+            assert.equal(refund.livemode, false);
+            assert.equal(refund.amount, 900);
+            assert.equal(refund.status, 'succeeded');
+            console.log('Stripe sandbox payment and full refund verified');
           }
           main().catch(() => { console.error('Stripe sandbox validation failed at: ' + stage); process.exitCode = 1; });
           NODE
