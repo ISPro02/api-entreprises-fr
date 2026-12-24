@@ -204,15 +204,39 @@ jobs:
               await stripe.checkout.sessions.expire(session.id);
             }
             console.log('Stripe test price and temporary unpaid checkout verified');
-            stage = 'confirm sandbox payment intent';
-            const intent = await stripe.paymentIntents.create({
+            stage = 'create unconfirmed sandbox payment intent';
+            const pending = await stripe.paymentIntents.create({
               amount: price.unit_amount, currency: price.currency,
-              payment_method: 'pm_card_visa',
-              confirm: true,
-              payment_method_options: { card: { request_three_d_secure: 'automatic' } },
-              return_url: 'https://example.com/return',
               payment_method_types: ['card']
             });
+            assert.equal(pending.livemode, false);
+            stage = 'confirm sandbox payment intent';
+            let intent;
+            try {
+              intent = await stripe.paymentIntents.confirm(pending.id, {
+                payment_method: 'pm_card_visa',
+                return_url: 'https://example.com/return'
+              });
+            } catch (err) {
+              // Emit only fixed diagnostic categories, never provider messages or objects.
+              const msg = String(err.message || '');
+              const categories = [
+                [/test mode|test card|test payment/i, 'test-mode restriction'],
+                [/payment method.*(attach|customer)/i, 'payment-method attachment'],
+                [/capabilit|not activated|not enabled/i, 'account capability'],
+                [/mandate|consent/i, 'mandate or consent'],
+                [/return.url|redirect/i, 'redirect configuration'],
+                [/api version|unknown parameter/i, 'API compatibility']
+              ];
+              console.error('Stripe confirmation category: ' + (categories.find(([pattern]) => pattern.test(msg))?.[1] || 'unclassified'));
+              try {
+                const current = await stripe.paymentIntents.retrieve(pending.id);
+                if (['requires_payment_method', 'requires_confirmation', 'requires_action', 'requires_capture'].includes(current.status)) {
+                  await stripe.paymentIntents.cancel(pending.id);
+                }
+              } catch { console.error('Sandbox intent cleanup could not be verified'); }
+              throw err;
+            }
             assert.equal(intent.livemode, false);
             assert.equal(intent.status, 'succeeded');
             assert.equal(intent.amount_received, 900);
