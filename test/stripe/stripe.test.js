@@ -275,4 +275,35 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
     assert.equal(history.status, 200);
     assert.equal(history.body.credit_ledger.length, 3);
   });
+
+  it('preserves ledger integrity when spent credits are disputed and later refunded', async () => {
+    const deliver = async (id, type, object) => {
+      const signed = signStripeTestPayload({ id, type, data: { object } });
+      const response = await request(appCtx.app).post('/api/stripe/webhook')
+        .set('Content-Type', 'application/json')
+        .set('Stripe-Signature', signed.header).send(signed.payload);
+      assert.equal(response.status, 200);
+    };
+    await deliver('evt_spent_purchase', 'checkout.session.completed', {
+      id: 'cs_test_spent', payment_status: 'paid', payment_intent: 'pi_spent',
+      amount_total: 900, currency: 'eur',
+      metadata: { account_id: accountId, credits: '50', pack_id: 'starter' },
+    });
+    const debit = await creditsRepo.debitCredits({ accountId, amount: 40, requestId: 'spent-before-dispute' });
+    assert.equal(debit.applied, true);
+    const dispute = { id: 'dp_spent', payment_intent: 'pi_spent', reason: 'fraudulent' };
+    await deliver('evt_spent_dispute', 'charge.dispute.created', dispute);
+    assert.equal((await creditsRepo.getBalance(accountId)).balance, 0);
+    assert.equal(await creditsRepo.computeLedgerBalance(accountId), 0);
+    await deliver('evt_spent_dispute_retry', 'charge.dispute.created', dispute);
+    await creditsRepo.applyEntry({
+      accountId, delta: 20, entryType: 'grant', referenceType: 'test',
+      referenceId: 'later-grant', idempotencyKey: 'grant:later-grant',
+    });
+    await deliver('evt_spent_refund', 'charge.refunded', {
+      id: 'ch_spent', payment_intent: 'pi_spent', amount: 900, amount_refunded: 900, currency: 'eur',
+    });
+    assert.equal((await creditsRepo.getBalance(accountId)).balance, 20);
+    assert.equal(await creditsRepo.computeLedgerBalance(accountId), 20);
+  });
 });
