@@ -241,3 +241,51 @@ describe('MCP exact resource origin regression', () => {
     }
   });
 });
+
+describe('MCP concurrent budget reservations', () => {
+  it('allows only one concurrent signature when one payment remains', async () => {
+    let signatures = 0;
+    let releaseSigner;
+    const gate = new Promise(resolve => { releaseSigner = resolve; });
+    const mcp = createMcpServerInstance({
+      env: {
+        API_BASE_URL: 'https://api.example.com',
+        MCP_ALLOW_AUTO_PAY: 'true',
+        MCP_ALLOWED_PAY_TO: PAY_TO,
+        MCP_EVM_PRIVATE_KEY: DUMMY_KEY,
+        MCP_MAX_PAYMENT_USDC: '0.15',
+        MCP_MAX_CUMULATIVE_USDC: '0.15',
+      },
+      signerOverride: {
+        signPayment: async () => {
+          signatures += 1;
+          await gate;
+          return { 'PAYMENT-SIGNATURE': 'simulated' };
+        },
+      },
+      fetchImpl: async (_url, options) => {
+        if (options.headers['PAYMENT-SIGNATURE']) return makeJsonResponse({ ok: true }, 200);
+        return makeJsonResponse({
+          x402Version: 2,
+          accepts: [{
+            scheme: 'exact',
+            network: NETWORKS.BASE_MAINNET.caip2,
+            amount: '150000',
+            asset: NETWORKS.BASE_MAINNET.usdcAddress,
+            payTo: PAY_TO,
+            maxTimeoutSeconds: 60,
+          }],
+        }, 402);
+      },
+    });
+    const requests = Array.from({ length: 8 }, () =>
+      mcp.verifyFrenchCompany({ query: '552032534' })
+    );
+    releaseSigner();
+    const results = await Promise.all(requests);
+    assert.equal(signatures, 1);
+    assert.equal(results.filter(result => result.isError === true).length, 7);
+    assert.equal(mcp.policy.spentAtomic, 150000n);
+    assert.equal(mcp.policy.paymentsCount, 1);
+  });
+});
