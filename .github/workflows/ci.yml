@@ -120,10 +120,17 @@ jobs:
             const pool = createPool({ DATABASE_URL: url.toString(), DATABASE_SSL: true });
             try {
               stage = 'establish PostgreSQL connection';
-              await pool.query('SELECT 1');
-              stage = 'verify server-side TLS';
-              const result = await pool.query('SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()');
-              assert.equal(result.rows[0].ssl, true);
+              const client = await pool.connect();
+              try {
+                stage = 'verify client TLS authorization';
+                const stream = client.connection.stream;
+                assert.equal(stream.encrypted, true);
+                assert.equal(stream.authorized, true);
+                assert.ok(['TLSv1.2', 'TLSv1.3'].includes(stream.getProtocol()));
+                await client.query('SELECT 1');
+              } finally {
+                client.release();
+              }
               stage = 'verify PostgreSQL version';
               const version = await pool.query('SHOW server_version_num');
               assert.equal(Math.floor(Number(version.rows[0].server_version_num) / 10000), 16);
