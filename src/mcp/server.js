@@ -146,8 +146,8 @@ function createDefaultPaymentSigner(privateKey, networkConfig) {
   const httpClient = new x402HTTPClient(client);
 
   return {
-    async signPayment(challenge, _requirement) {
-      const paymentPayload = await httpClient.createPaymentPayload(challenge);
+    async signPayment(challenge, requirement) {
+      const paymentPayload = await httpClient.createPaymentPayload({ ...challenge, accepts: [requirement] });
       const headers = httpClient.encodePaymentSignatureHeader(paymentPayload);
       return headers;
     },
@@ -313,6 +313,9 @@ function createMcpServerInstance(options = {}) {
               ...paymentHeaders,
             };
 
+            // Une autorisation transmise peut être réglée même si la réponse est perdue.
+            // Conserver la réservation dès la transmission, sans remboursement optimiste.
+            reservation.commit();
             response = await fetchWithTimeout(targetUrl, {
               method: 'GET',
               timeoutMs: mcpConfig.timeoutMs,
@@ -320,10 +323,7 @@ function createMcpServerInstance(options = {}) {
               headers: retryHeaders,
             });
 
-            if (response.ok) {
-              reservation.commit();
-            } else {
-              reservation.rollback();
+            if (!response.ok) {
               // Re-lire le nouveau challenge si encore 402
               if (response.status === 402) {
                 challenge = await parse402Challenge(response);
@@ -363,7 +363,7 @@ function createMcpServerInstance(options = {}) {
           protocol: 'x402',
           x402_version: challenge?.x402Version || 2,
           message: autoPaymentError
-            ? 'Le paiement automatique a été bloqué ou refusé. Aucun règlement non autorisé n’a été effectué.'
+            ? 'Le paiement automatique a été bloqué ou a échoué. Vérifiez le règlement avant toute nouvelle tentative.'
             : 'Un paiement ou une clé API avec crédits est requis pour consulter la fiche complète.',
           ...(autoPaymentError ? { auto_payment_error: autoPaymentError } : {}),
           payment_requirements: {
