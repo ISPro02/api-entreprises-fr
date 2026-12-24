@@ -74,7 +74,7 @@ class CreditsRepository {
         allowPartialDebit = false,
       } = params;
 
-      if (!Number.isInteger(delta) || delta === 0) {
+      if (!Number.isSafeInteger(delta) || delta === 0) {
         throw new Error('delta doit être un entier non nul.');
       }
 
@@ -92,12 +92,22 @@ class CreditsRepository {
       );
       const currentBalance = Number(balRes.rows[0].balance);
 
+      if (!Number.isSafeInteger(currentBalance)) {
+        throw new Error('Solde de crédits hors limites numériques sûres.');
+      }
+
       // 1. Vérification d'idempotence préalable
       const existing = await client.query(
-        `SELECT id, delta, balance_after FROM credit_ledger WHERE idempotency_key = $1`,
+        `SELECT id, account_id, delta, balance_after, entry_type, reference_type, reference_id FROM credit_ledger WHERE idempotency_key = $1`,
         [idempotencyKey]
       );
       if (existing.rows.length > 0) {
+        const prior = existing.rows[0];
+        if (prior.account_id !== accountId || prior.entry_type !== entryType ||
+            prior.reference_type !== referenceType || prior.reference_id !== referenceId ||
+            (!allowPartialDebit && Number(prior.delta) !== delta)) {
+          throw new Error('Conflit de clé idempotente dans le ledger.');
+        }
         return {
           applied: false,
           duplicate: true,
@@ -135,6 +145,9 @@ class CreditsRepository {
       }
 
       const nextBalance = currentBalance + actualDelta;
+      if (!Number.isSafeInteger(nextBalance)) {
+        throw new Error('Nouveau solde hors limites numériques sûres.');
+      }
       const entryId = crypto.randomUUID();
 
       // 3. Insertion de l'écriture ledger (source de vérité)
