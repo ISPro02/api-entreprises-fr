@@ -99,8 +99,12 @@ class StripeWebhookHandler {
         ? session.payment_intent
         : session.payment_intent?.id || null;
 
-    if (!accountId || !Number.isInteger(creditsCount) || creditsCount <= 0) {
+    if (!accountId || !Number.isSafeInteger(creditsCount) || creditsCount <= 0) {
       throw new Error('Métadonnées Checkout Stripe manquantes ou invalides (account_id / credits).');
+    }
+
+    if (!session.id || !paymentIntentId || !Number.isSafeInteger(session.amount_total) || session.amount_total <= 0) {
+      throw new Error('Session Stripe payée incohérente : identifiant ou montant invalide.');
     }
 
     const tx = await this.paymentsRepo.upsertPaymentTransaction(client, {
