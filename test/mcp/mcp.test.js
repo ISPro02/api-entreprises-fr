@@ -212,3 +212,32 @@ describe('MCP budget reservation regression', () => {
     assert.equal(mcp.policy.spentAtomic, 0n);
   });
 });
+
+describe('MCP exact resource origin regression', () => {
+  it('refuse un changement de protocole, de port ou des identifiants URL', () => {
+    const mcp = createMcpServerInstance({
+      env: { API_BASE_URL: 'https://api.example.com', MCP_ALLOWED_PAY_TO: PAY_TO },
+    });
+    const target = 'https://api.example.com/api/company';
+    const challenge = {
+      x402Version: 2,
+      resource: { url: target },
+      accepts: [{
+        scheme: 'exact',
+        network: NETWORKS.BASE_MAINNET.caip2,
+        amount: '150000',
+        asset: NETWORKS.BASE_MAINNET.usdcAddress,
+        payTo: PAY_TO,
+        maxTimeoutSeconds: 60,
+      }],
+    };
+    assert.equal(mcp.policy.validateAndSelect(challenge, target).amountAtomic, 150000n);
+    for (const url of [
+      'http://api.example.com/api/company',
+      'https://api.example.com:8443/api/company',
+      'https://user:pass@api.example.com/api/company',
+    ]) {
+      assert.throws(() => mcp.policy.validateAndSelect({ ...challenge, resource: { url } }, target));
+    }
+  });
+});
