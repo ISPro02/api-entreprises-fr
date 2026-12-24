@@ -34,7 +34,7 @@ class StripeService {
    * (les prix et quantités de crédits ne proviennent JAMAIS du navigateur).
    */
   async createCheckoutSession({ account, packId, quantity = 1, successUrl, cancelUrl }) {
-    if (!this.stripeClient) {
+    if (!this.isConfigured() || !this.webhookHandler) {
       throw new BadRequestError("Les paiements Stripe ne sont pas configurés sur cette instance.");
     }
 
@@ -67,6 +67,9 @@ class StripeService {
     }
 
     const totalCredits = pack.credits * quantity;
+    if (!Number.isSafeInteger(quantity) || quantity <= 0 || !Number.isSafeInteger(totalCredits) || totalCredits <= 0) {
+      throw new BadRequestError('Quantité ou nombre de crédits invalide.');
+    }
 
     const sessionParams = {
       mode: 'payment',
