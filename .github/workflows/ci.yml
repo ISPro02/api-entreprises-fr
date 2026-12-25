@@ -323,3 +323,31 @@ jobs:
           }
           main().catch(() => { console.error('CDP sandbox validation failed at: ' + stage); process.exitCode = 1; });
           NODE
+
+  registry-validation:
+    name: Validate MCP registry metadata (offline fixture only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate isolated manifest with official publisher
+        run: |
+          set -euo pipefail
+          node scripts/prepare-registry.js --fixture
+          work="$(mktemp -d)"
+          mv server.fixture.json "$work/server.json"
+          cd "$work"
+          release=https://api.github.com/repos/modelcontextprotocol/registry/releases/tags/v1.8.42
+          asset=mcp-publisher_linux_amd64.tar.gz
+          digest="$(curl -fsSL --retry 3 "$release" | jq -er --arg name "$asset" '.assets[] | select(.name == $name) | .digest | select(startswith("sha256:"))')"
+          curl -fsSL --retry 3 "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.42/$asset" -o publisher.tgz
+          echo "${digest#sha256:}  publisher.tgz" | sha256sum --check
+          tar -xzf publisher.tgz mcp-publisher
+          ./mcp-publisher validate
