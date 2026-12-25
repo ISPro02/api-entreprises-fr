@@ -19,8 +19,6 @@ const { fetchWithTimeout, readJsonWithLimit, readBodyWithLimit } = require('../u
 const { chargeLocalBudget } = require('./localBudget');
 const { PaymentPolicyError } = require('../utils/errors');
 
-const DEFAULT_API_BASE_URL = 'https://api-entreprises-fr.onrender.com';
-
 /**
  * Construit la configuration MCP à partir de l'environnement sans jamais charger
  * de `.env` arbitraire depuis process.cwd() et sans fallback dangereux sur PRIVATE_KEY.
@@ -29,15 +27,20 @@ const DEFAULT_API_BASE_URL = 'https://api-entreprises-fr.onrender.com';
  */
 function loadMcpConfig(env = process.env) {
   const allowHttpLocalhost = env.MCP_ALLOW_HTTP_LOCALHOST === 'true';
-  const apiBaseUrl = (env.API_BASE_URL || DEFAULT_API_BASE_URL).trim().replace(/\/+$/, '');
+  const apiBaseUrl = (env.API_BASE_URL || '').trim().replace(/\/+$/, '');
 
+  // Never send keys or signed headers to an implicit or retired deployment.
   if (!isSafeHttpUrl(apiBaseUrl, allowHttpLocalhost)) {
     throw new Error(
-      `API_BASE_URL doit utiliser HTTPS (${apiBaseUrl}). Définissez MCP_ALLOW_HTTP_LOCALHOST=true uniquement en dev local.`
+      `API_BASE_URL doit utiliser HTTPS. Définissez MCP_ALLOW_HTTP_LOCALHOST=true uniquement en dev local.`
     );
   }
 
-  const allowedHost = new URL(apiBaseUrl).hostname.toLowerCase();
+  const endpoint = new URL(apiBaseUrl);
+  if (endpoint.username || endpoint.password || /[?#]/.test(apiBaseUrl)) {
+    throw new Error('API_BASE_URL ne doit contenir ni identifiants, ni paramètres, ni fragment.');
+  }
+  const allowedHost = endpoint.hostname.toLowerCase();
   const networkRaw = (env.MCP_ALLOWED_NETWORK || 'eip155:8453').trim();
   const networkConfig = NETWORK_BY_ID[networkRaw];
   if (!networkConfig) {
