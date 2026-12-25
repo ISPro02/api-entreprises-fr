@@ -61,7 +61,9 @@ function createCorsMiddleware(config) {
       return callback(null, allowed.has(origin));
     },
     methods: ['GET', 'POST', 'OPTIONS'],
-    allowedHeaders: [
+    allowedHeaders: config.isBusiness
+      ? ['Content-Type', 'Authorization', 'X-API-Key', 'MCP-Protocol-Version', 'X-Request-Id']
+      : [
       'Content-Type',
       'Authorization',
       'X-API-Key',
@@ -70,7 +72,7 @@ function createCorsMiddleware(config) {
       'PAYMENT-SIGNATURE',
       'X-Request-Id',
     ],
-    exposedHeaders: [
+    exposedHeaders: config.isBusiness ? ['X-Request-Id', 'Retry-After'] : [
       'X-Refund-Review',
       'PAYMENT-REQUIRED',
       'X-PAYMENT-RESPONSE',
@@ -88,7 +90,7 @@ function createCorsMiddleware(config) {
 /**
  * Logger HTTP structuré excluant les en-têtes sensibles et évitant le bruit sur /health.
  */
-function createHttpLoggerMiddleware(logger) {
+function createHttpLoggerMiddleware(logger, { privateAccess = false } = {}) {
   return pinoHttp({
     logger,
     genReqId: (req) => req.id,
@@ -101,7 +103,7 @@ function createHttpLoggerMiddleware(logger) {
           id: req.id,
           method: req.method,
           path: req.url ? req.url.split('?')[0] : '',
-          remoteAddress: req.remoteAddress,
+          ...(privateAccess ? {} : { remoteAddress: req.remoteAddress }),
         };
       },
       res(res) {

@@ -41,9 +41,21 @@ function inventory() {
       const files = fs.readdirSync(folder, { withFileTypes: true })
         .filter((file) => file.isFile() && /^(?:licen[cs]e|copying|notice|copyright)(?:[. _-]|$)/i.test(file.name))
         .map((file) => path.join(folder, file.name)).sort();
+      // Some Node packages ship their full MIT text in the README.
+      if (license === 'MIT' && !files.some((file) => /^(?:licen[cs]e|copying)/i.test(path.basename(file)))) {
+        for (const info of fs.readdirSync(folder, { withFileTypes: true })) {
+          if (!info.isFile() || !/^readme(?:\.md)?$/i.test(info.name)) continue;
+          const file = path.join(folder, info.name);
+          const document = fs.readFileSync(file, 'utf8').replace(/\s+/g, ' ');
+          if (/copyright/i.test(document) && /permission is hereby granted, free of charge/i.test(document)
+              && /the above copyright notice/i.test(document) && /without warranty of any kind/i.test(document)) {
+            files.push(file);
+          }
+        }
+      }
       const review = [];
       if (!known.has(license)) review.push('inspect license expression');
-      if (!files.some((file) => /^(?:licen[cs]e|copying)/i.test(path.basename(file)))) review.push('locate full notice');
+      if (!files.some((file) => /^(?:licen[cs]e|copying|readme)/i.test(path.basename(file)))) review.push('locate full notice');
       modules.push({ name, version, license: license || null, folder, files, review });
       scan(path.join(folder, 'node_modules'));
     }

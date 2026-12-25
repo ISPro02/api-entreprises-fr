@@ -40,7 +40,7 @@ function createCompanyControllers({
             cacheHit,
             latencyMs: Date.now() - start,
             queryType,
-            clientIpHash: req.ip ? sha256Hex(req.ip) : null,
+            clientIpHash: !config.isBusiness && req.ip ? sha256Hex(req.ip) : null,
           })
           .catch(() => {});
       }
@@ -115,7 +115,7 @@ function createCompanyControllers({
             cacheHit,
             latencyMs: Date.now() - start,
             queryType,
-            clientIpHash: req.ip ? sha256Hex(req.ip) : null,
+            clientIpHash: !config.isBusiness && req.ip ? sha256Hex(req.ip) : null,
           })
           .catch(() => {});
       }
@@ -155,7 +155,7 @@ function createCompanyControllers({
             statusCode: err.statusCode || 500,
             cacheHit: false,
             latencyMs: Date.now() - start,
-            clientIpHash: req.ip ? sha256Hex(req.ip) : null,
+            clientIpHash: !config.isBusiness && req.ip ? sha256Hex(req.ip) : null,
           })
           .catch(() => {});
       }

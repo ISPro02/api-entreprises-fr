@@ -25,7 +25,7 @@ services:
       - credentials:/run/business
 
   db:
-    image: postgres:16-bookworm
+    image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
     network_mode: none
     command: ["postgres", "-c", "listen_addresses=", "-c", "log_parameter_max_length_on_error=0"]
     environment:

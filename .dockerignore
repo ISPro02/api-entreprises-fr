@@ -7,3 +7,9 @@
 !scripts/
 !scripts/business-*.js
 !mcp-server.js
+**/.env*
+**/*.pem
+**/*.key
+**/*.token
+**/*.dump
+**/secrets/

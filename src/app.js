@@ -149,7 +149,7 @@ function createApp(overrides = {}) {
   app.use(createHelmetMiddleware());
   app.use(createCorsMiddleware(config));
   if (!config.isTest) {
-    app.use(createHttpLoggerMiddleware(logger));
+    app.use(createHttpLoggerMiddleware(logger, { privateAccess: config.isBusiness }));
   }
 
   const rateLimiters = createRateLimiters(config);

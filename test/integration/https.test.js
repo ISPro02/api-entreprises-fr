@@ -15,9 +15,14 @@ const { CreditsRepository } = require('../../src/database/repositories/creditsRe
 const { createTestDatabase } = require('../helpers/testDb');
 const { DANONE_RECORD, makeJsonResponse } = require('../helpers/fixtures');
 
-it('runs a certificate-verified HTTPS MCP and REST session with shared PostgreSQL credits', {
-  timeout: 30000,
-}, async t => {
+for (const edition of ['cloud', 'business']) {
+  it('runs certificate-verified HTTPS MCP and REST with PostgreSQL for ' + edition, {
+    timeout: 30000,
+  }, (t) => checkTransport(t, edition));
+}
+
+async function checkTransport(t, edition) {
+  const business = edition === 'business';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'api-tls-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes',
@@ -35,12 +40,12 @@ it('runs a certificate-verified HTTPS MCP and REST session with shared PostgreSQ
   const restricted = await usersRepo.createUserWithAccountAndApiKey({
     email: 'restricted@example.invalid', keyMode: 'test', scopes: ['account:read'],
   });
-  await creditsRepo.applyEntry({ accountId, delta: 1, entryType: 'grant',
+  if (!business) await creditsRepo.applyEntry({ accountId, delta: 1, entryType: 'grant',
     referenceType: 'test', referenceId: 'https', idempotencyKey: 'grant:https' });
   const origin = 'https://trusted.example.invalid';
   const { app } = createApp({
-    env: { NODE_ENV: 'test', LOG_LEVEL: 'silent', NETWORK: 'base-sepolia',
-      X402_PAY_TO: '0x1111111111111111111111111111111111111111',
+    env: { NODE_ENV: 'test', API_EDITION: edition, LOG_LEVEL: 'silent', NETWORK: 'base-sepolia',
+      X402_PAY_TO: business ? undefined : '0x1111111111111111111111111111111111111111',
       PUBLIC_BASE_URL: 'https://127.0.0.1', CORS_ALLOWED_ORIGINS: origin,
       API_KEY_PEPPER: pepper, MCP_HTTP_ENABLED: 'true' },
     pool: db.pool, usersRepo, creditsRepo, syncFacilitatorOnStart: false,
@@ -78,6 +83,10 @@ it('runs a certificate-verified HTTPS MCP and REST session with shared PostgreSQ
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers['access-control-allow-origin'], origin);
   assert.match(preflight.headers['access-control-allow-headers'], /mcp-protocol-version/i);
+  if (business) {
+    assert.doesNotMatch(preflight.headers['access-control-allow-headers'], /payment/i);
+    assert.doesNotMatch(preflight.headers['access-control-expose-headers'] || '', /payment|credits/i);
+  }
   const protocolVersion = '2025-03-26';
   const auth = { 'X-API-Key': apiKey };
   const rpc = (message, credentials = auth) => send('POST', '/mcp', {
@@ -100,10 +109,20 @@ it('runs a certificate-verified HTTPS MCP and REST session with shared PostgreSQ
   assert.match(paid.data, /552032534/);
   assert.match(paid.headers['cache-control'], /no-store/);
   const balance = await send('GET', '/api/account/credits', auth);
+  if (business) {
+    assert.equal(balance.status, 404);
+    assert.equal((await send('GET', '/api/companies/search?q=danone')).status, 401);
+    const lookup = await send('GET', '/api/company?q=552032534', auth);
+    assert.equal(lookup.status, 200);
+    assert.equal(lookup.headers['x-payment-method'], undefined);
+    assert.match(lookup.data, /552032534/);
+    assert.equal((await db.pool.query('SELECT id FROM credit_ledger')).rows.length, 0);
+    return;
+  }
   assert.equal(JSON.parse(balance.data).credits, 0);
   assert.match(balance.headers['cache-control'], /no-store/);
   const denied = await send('GET', '/api/company?q=552032534', auth);
   assert.equal(denied.status, 402);
   assert.match(denied.headers['cache-control'], /no-store/);
   assert.equal(await creditsRepo.computeLedgerBalance(accountId), 0);
-});
+}
