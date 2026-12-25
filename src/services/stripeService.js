@@ -158,6 +158,12 @@ class StripeService {
       throw new BadRequestError('Signature webhook Stripe invalide.');
     }
 
+    // A valid signature alone does not establish that the event belongs to this mode.
+    const expectedLive = /^(sk|rk)_live_/.test(this.config.STRIPE_SECRET_KEY || '');
+    if (event?.livemode !== expectedLive) {
+      throw new BadRequestError('Mode du webhook Stripe incompatible avec cet environnement.');
+    }
+
     if (!this.webhookHandler) {
       throw new Error('StripeWebhookHandler non initialisé.');
     }
