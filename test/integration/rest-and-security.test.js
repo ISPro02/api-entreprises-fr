@@ -35,6 +35,7 @@ describe('REST Integration & Security', () => {
     appCtx = createApp({
       env: {
         NODE_ENV: 'test',
+        MCP_HTTP_ENABLED: 'true',
         LOG_LEVEL: 'silent',
         NETWORK: 'base-sepolia',
         X402_PAY_TO: '0x000000000000000000000000000000000000dEaD',
@@ -50,6 +51,67 @@ describe('REST Integration & Security', () => {
       fetchImpl: (...args) => upstreamBehavior(...args),
       syncFacilitatorOnStart: false,
     });
+  });
+
+  function rpc(method, params, key = apiKey) {
+    return request(appCtx.app).post('/mcp')
+      .set('Accept', 'application/json, text/event-stream')
+      .set('Authorization', 'Bearer ' + key)
+      .send({ jsonrpc: '2.0', id: 1, method, params });
+  }
+
+  async function grantOne() {
+    await creditsRepo.applyEntry({
+      accountId, delta: 1, entryType: 'grant', referenceType: 'test',
+      referenceId: 'one', idempotencyKey: 'test:one',
+    });
+  }
+
+  it('keeps correlation IDs separate from the credit ledger', async () => {
+    await grantOne();
+    const lookup = () => request(appCtx.app).get('/api/company?q=552032534')
+      .set('X-API-Key', apiKey).set('X-Request-Id', 'same-correlation');
+    await lookup().expect(200);
+    await lookup().expect(402);
+    assert.equal(await creditsRepo.computeLedgerBalance(accountId), 0);
+  });
+
+  it('initializes stateless MCP and lists both tools with accurate billing hints', async () => {
+    const init = await rpc('initialize', {
+      protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'ci', version: '1' },
+    }).expect(200);
+    assert.equal(init.body.result.serverInfo.name, 'mcp-entreprises-fr');
+    assert.equal(init.headers['mcp-session-id'], undefined);
+    const list = await rpc('tools/list', {}).expect(200);
+    assert.equal(list.body.result.tools.length, 2);
+    const paid = list.body.result.tools.find(t => t.name === 'verify_french_company');
+    assert.equal(paid.annotations.readOnlyHint, false);
+    assert.equal(paid.annotations.idempotentHint, false);
+  });
+
+  it('rejects invalid credentials, origins, sessions, extra arguments and large bodies', async () => {
+    await rpc('tools/list', {}, 'invalid').expect(401);
+    await rpc('tools/list', {}).set('Origin', 'https://untrusted.invalid').expect(403);
+    await rpc('tools/list', {}).set('Mcp-Session-Id', 'foreign').expect(400);
+    await rpc('tools/call', { name: 'verify_french_company',
+      arguments: { query: 'Danone', wallet: 'forbidden' } }).expect(400);
+    await rpc('tools/list', { data: 'a'.repeat(17000) }).expect(413);
+    await request(appCtx.app).get('/mcp').expect(405);
+  });
+
+  it('isolates concurrent MCP callers and enforces the same balance as REST', async () => {
+    await grantOne();
+    const other = await new UsersRepository(dbCtx.pool, TEST_PEPPER)
+      .createUserWithAccountAndApiKey({ email: 'other@test.local', keyMode: 'test' });
+    const call = (key) => rpc('tools/call', {
+      name: 'verify_french_company', arguments: { query: '552032534' },
+    }, key).expect(200);
+    const [paid, denied] = await Promise.all([call(apiKey), call(other.apiKey)]);
+    assert.ok(paid.body.result.content[0].text.includes('552032534'));
+    assert.equal(denied.body.result.isError, true);
+    assert.equal(await creditsRepo.computeLedgerBalance(accountId), 0);
+    assert.equal(await creditsRepo.computeLedgerBalance(other.accountId), 0);
+    await request(appCtx.app).get('/api/company?q=552032534').set('X-API-Key', apiKey).expect(402);
   });
 
   afterEach(async () => {
