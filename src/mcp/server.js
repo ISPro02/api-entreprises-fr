@@ -16,6 +16,7 @@ const {
   atomicUnitsToDecimal,
 } = require('../utils/validators');
 const { fetchWithTimeout, readJsonWithLimit, readBodyWithLimit } = require('../utils/http');
+const { chargeLocalBudget } = require('./localBudget');
 const { PaymentPolicyError } = require('../utils/errors');
 
 const DEFAULT_API_BASE_URL = 'https://api-entreprises-fr.onrender.com';
@@ -139,16 +140,18 @@ function parsePaymentReceipt(response) {
  * Construit un signataire x402 v2 local à partir d'une clé privée dédiée (hot wallet).
  * La clé ne quitte jamais ce processus et n'est jamais transmise au modèle IA.
  */
-function createDefaultPaymentSigner(privateKey, networkConfig) {
+function createDefaultPaymentSigner(privateKey, networkConfig, limit) {
   const account = privateKeyToAccount(privateKey);
   const client = new x402Client();
   registerExactEvmScheme(client, { signer: account });
   const httpClient = new x402HTTPClient(client);
 
   return {
-    async signPayment(challenge, requirement) {
+    async signPayment(challenge, requirement, amount) {
       const paymentPayload = await httpClient.createPaymentPayload({ ...challenge, accepts: [requirement] });
       const headers = httpClient.encodePaymentSignatureHeader(paymentPayload);
+      // Commit before releasing a usable authorization to the HTTP caller.
+      chargeLocalBudget({ payer: account.address, chainId: networkConfig.chainId, amount, limit });
       return headers;
     },
     networkCaip2: networkConfig.caip2,
@@ -199,7 +202,7 @@ function createMcpServerInstance(options = {}) {
   const signer =
     options.signerOverride ||
     (mcpConfig.autoPayEnabled
-      ? createDefaultPaymentSigner(mcpConfig.evmPrivateKey, mcpConfig.networkConfig)
+      ? createDefaultPaymentSigner(mcpConfig.evmPrivateKey, mcpConfig.networkConfig, mcpConfig.maxCumulativeAtomic)
       : null);
 
   const server = new McpServer({
@@ -211,7 +214,7 @@ function createMcpServerInstance(options = {}) {
 
   // Annotations honnêtes : un outil déclenchant un débit USDC automatique n'est
   // NI read-only NI idempotent financièrement.
-  const verifyAnnotations = mcpConfig.autoPayEnabled
+  const verifyAnnotations = mcpConfig.autoPayEnabled || mcpConfig.apiKey || mcpConfig.manualPaymentHeader
     ? {
         readOnlyHint: false,
         destructiveHint: false,
@@ -307,7 +310,7 @@ function createMcpServerInstance(options = {}) {
             const validated = policy.validateAndSelect(challenge, targetUrl);
             reservation = policy.reserve(validated.amountAtomic);
 
-            const paymentHeaders = await signer.signPayment(challenge, validated.requirement);
+            const paymentHeaders = await signer.signPayment(challenge, validated.requirement, validated.amountAtomic);
             const retryHeaders = {
               ...headers,
               ...paymentHeaders,
