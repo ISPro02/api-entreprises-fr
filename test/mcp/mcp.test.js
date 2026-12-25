@@ -325,3 +325,23 @@ describe('Persistent stdio spending cap', () => {
     assert.equal(mcp.verifyAnnotations.idempotentHint, false);
   });
 });
+
+describe('Explicit MCP destinations', () => {
+  it('refuses missing destinations and strips configuration values from errors', () => {
+    for (const API_BASE_URL of [undefined, '', 'http://token-marker.invalid',
+      'https://user:token-marker@api.example.invalid', 'https://api.example.invalid?token-marker',
+      'https://api.example.invalid#token-marker']) {
+      assert.throws(() => loadMcpConfig({ API_BASE_URL, API_KEY: 'test-only' }),
+        error => error.message.includes('API_BASE_URL') && !error.message.includes('token-marker'));
+    }
+  });
+
+  it('preserves explicit HTTPS prefixes and allows loopback HTTP only with local opt-in', () => {
+    const local = { API_BASE_URL: 'http://127.0.0.1:3000' };
+    assert.throws(() => loadMcpConfig(local), /API_BASE_URL/);
+    assert.equal(loadMcpConfig({ ...local, MCP_ALLOW_HTTP_LOCALHOST: 'true' }).apiBaseUrl,
+      local.API_BASE_URL);
+    assert.equal(loadMcpConfig({ API_BASE_URL: 'https://api.example.invalid/v2/' }).apiBaseUrl,
+      'https://api.example.invalid/v2');
+  });
+});
