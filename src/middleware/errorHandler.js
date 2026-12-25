@@ -59,7 +59,6 @@ function createErrorHandler(logger) {
         statusCode,
         code,
         errName: err?.name,
-        errMessage: err?.message,
       };
       if (statusCode >= 500) {
         logger.error(logPayload, 'Erreur serveur non gérée ou upstream');

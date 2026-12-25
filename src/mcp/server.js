@@ -77,6 +77,10 @@ function loadMcpConfig(env = process.env) {
   const apiKey = env.API_KEY ? env.API_KEY.trim() : null;
   const manualPaymentHeader = env.X_PAYMENT ? env.X_PAYMENT.trim() : null;
 
+  if ([apiKey, manualPaymentHeader, autoPayEnabled].filter(Boolean).length > 1) {
+    throw new Error('Choisissez un seul mode de paiement MCP.');
+  }
+
   return {
     apiBaseUrl,
     allowedHost,

@@ -17,18 +17,39 @@ function createPool(config, logger) {
     throw new Error('DATABASE_URL est requis pour initialiser le pool PostgreSQL.');
   }
 
+  let url;
+  try {
+    url = new URL(config.DATABASE_URL);
+    if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname) throw new Error();
+  } catch {
+    throw new Error('DATABASE_URL PostgreSQL invalide.');
+  }
+  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  const secure = config.isProduction || !local || config.DATABASE_SSL === true;
+  if (secure) {
+    // pg connection-string SSL parameters can replace the explicit TLS object.
+    // Accept Neon require/verify settings but always verify hostname and CA.
+    for (const [name, value] of url.searchParams) {
+      if (name === 'sslmode' && ['require', 'verify-ca', 'verify-full'].includes(value)) continue;
+      if (/^(ssl|uselibpqcompat|host$|hostaddr$|connectionstring$)/i.test(name)) {
+        throw new Error('Paramètre PostgreSQL incompatible avec TLS vérifié.');
+      }
+    }
+    url.searchParams.delete('sslmode');
+  }
+
   const pool = new Pool({
-    connectionString: config.DATABASE_URL,
+    connectionString: url.toString(),
     max: config.DATABASE_POOL_MAX || 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 10_000,
-    ssl: config.DATABASE_SSL ? { rejectUnauthorized: true } : undefined,
+    ssl: secure ? { rejectUnauthorized: true } : undefined,
   });
 
   pool.on('error', (err) => {
     if (logger) {
-      logger.error({ err: { message: err.message, code: err.code } }, 'Erreur pool PostgreSQL');
+      logger.error({ code: err.code }, 'Erreur pool PostgreSQL');
     }
   });
 

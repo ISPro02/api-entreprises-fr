@@ -52,6 +52,10 @@ function createApp(overrides = {}) {
         ? createPool(config, logger)
         : null;
 
+  if (config.isProduction && !pool) {
+    throw new Error('DATABASE_URL obligatoire pour la persistance des paiements en production.');
+  }
+
   const usersRepo =
     overrides.usersRepo ||
     (pool && config.API_KEY_PEPPER ? new UsersRepository(pool, config.API_KEY_PEPPER) : null);

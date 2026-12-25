@@ -15,11 +15,11 @@ const envSchema = z.object({
     .union([z.string(), z.number(), z.boolean()])
     .optional()
     .transform((val) => {
-      if (val === undefined || val === '') return 1;
+      if (val === undefined || val === '') return false;
       if (val === 'false' || val === false || val === '0' || val === 0) return false;
       if (val === 'true' || val === true) return 1;
       const num = Number(val);
-      return Number.isInteger(num) && num >= 0 ? num : 1;
+      return Number.isSafeInteger(num) && num > 0 ? num : false;
     }),
 
   PUBLIC_BASE_URL: z.string().trim().optional(),
@@ -134,6 +134,11 @@ function loadConfig(rawEnv = process.env) {
     }
   }
 
+  if ((env.CDP_API_KEY_ID || env.CDP_API_KEY_SECRET) &&
+      env.CDP_FACILITATOR_URL.replace(/\/+$/, '') !== CDP_FACILITATOR_BASE_URL) {
+    throw new Error('CDP_FACILITATOR_URL doit cibler le facilitateur officiel pour les appels authentifiés.');
+  }
+
   // Adresse bénéficiaire exclusivement depuis l'environnement (aucun fallback codé en dur)
   const payTo = env.X402_PAY_TO || env.WALLET_ADDRESS || null;
   if (payTo && !isValidEvmAddress(payTo)) {
@@ -141,7 +146,7 @@ function loadConfig(rawEnv = process.env) {
       'X402_PAY_TO / WALLET_ADDRESS doit être une adresse EVM valide (format 0x + 40 caractères hex).'
     );
   }
-  if (isProduction && !payTo) {
+  if (isProduction && (!payTo || /^0x0{40}$/i.test(payTo))) {
     throw new Error(
       'Configuration manquante en production : X402_PAY_TO (ou WALLET_ADDRESS) est obligatoire.'
     );
