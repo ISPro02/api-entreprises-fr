@@ -36,6 +36,20 @@ lookup=/api/company?q=552032534
 docker compose config -q
 docker compose build --pull init
 docker compose up -d --wait --wait-timeout 120 api
+docker image inspect postgres:16-bookworm --format '{{index .RepoDigests 0}}'
+docker compose exec -T api node <<'NODE'
+const assert = require('node:assert/strict');
+const packages = require('./business-dependencies.json');
+assert.ok(packages.length > 10);
+console.log('Business dependencies:', packages.length);
+for (const item of packages) {
+  assert.doesNotMatch(item.name, /^(?:stripe$|viem$|@x402\/|@coinbase\/)/);
+  if (item.review.length) console.log('Review notice:', item.name, item.version, item.license, item.review.join(', '));
+}
+require('./src/mcp/server').createMcpServerInstance({
+  env: { API_EDITION: 'business', API_BASE_URL: 'https://business.example.invalid', API_KEY: 'fixture' },
+});
+NODE
 test "$(docker compose port api 3000)" = '127.0.0.1:18080'
 test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$(docker compose ps -q db)")" = none
 docker compose exec -T api sh -ec 'test "$(id -u)" != 0 && test ! -e /run/owner/password && test ! -w /app && test ! -e /app/.env'
@@ -68,6 +82,13 @@ const pool = createPool(loadConfig());
 NODE
 echo 'PostgreSQL role restrictions verified'
 
+# Exercise release verification and a same-revision maintenance run without touching a branch.
+if bash scripts/business-update.sh "$PWD" 'not-a-commit' "$work/refused"; then exit 1; fi
+test ! -e "$work/refused"
+bash scripts/business-update.sh "$PWD" "$(git rev-parse HEAD)" "$work/update-backup"
+check 400 -H "@$work/old" "$base/api/company"
+echo 'Verified revision check, pre-update backup and service recreation'
+
 # Recreate services against their existing volumes and verify both transports with a local fixture.
 export COMPOSE_FILE=compose.yaml:test/business/ci.yaml BUSINESS_MCP_HTTP=true
 docker compose down
@@ -90,7 +111,7 @@ if bash scripts/business-restore.sh "$work/backup" "$restore" 18081; then exit 1
 admin revoke
 check 401 -H "@$work/next" "$base$lookup"
 check 200 -H "@$work/next" "http://127.0.0.1:18081$lookup"
-docker compose logs --no-color > "$work/private-log"
+docker compose logs --no-color api db init > "$work/private-log"
 if grep -Eq 'ak_live_[A-Za-z0-9_-]{32}' "$work/private-log" || grep -Fqf "$work/backup/pepper" "$work/private-log"; then
   echo 'Credential hygiene check failed' >&2
   exit 1

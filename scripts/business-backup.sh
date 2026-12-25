@@ -3,7 +3,9 @@
 set -euo pipefail
 umask 077
 target=${1:?Supply an absolute path for a new backup directory}
-[[ "$target" == /* && "$target" != "$(pwd)"/* ]]
+[[ "$target" == /* ]]
+target=$(realpath -m -- "$target")
+[[ "$target" != "$(pwd -P)"/* ]]
 mkdir -m 700 -- "$target"
 docker compose exec -T db sh -ec '
   export PGPASSWORD="$(cat /run/owner/password)"

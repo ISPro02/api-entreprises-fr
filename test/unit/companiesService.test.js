@@ -15,6 +15,40 @@ const {
 } = require('../helpers/fixtures');
 
 describe('CompaniesService & InseeProvider', () => {
+  it('masks restricted names, officers and locations in cached details, searches and candidates', async () => {
+    for (const status of ['P', 'N']) {
+      const company = { ...DANONE_RECORD, statut_diffusion: status };
+      const service = new CompaniesService({ inseeProvider: {
+        search: async () => ({ results: [company, AMBIGUOUS_DUPONT_B], totalResults: 2 }),
+      } });
+      const first = await service.lookupCompany(company.siege.siret);
+      const cached = await service.lookupCompany(company.siege.siret);
+      assert.equal(cached.cacheHit, true);
+      assert.equal(first.payload.siren, company.siren);
+      assert.deepEqual(first.payload.dirigeants, []);
+      assert.equal(first.payload.etablissement_recherche.adresse, null);
+      const search = await service.searchPreview('entreprise');
+      const ambiguous = await service.lookupCompany('entreprise');
+      assert.equal(ambiguous.payload.candidates[0].nom_complet, null);
+      assert.equal(search.payload.results[0].code_postal, null);
+      for (const result of [first, cached, search, ambiguous]) {
+        assert.doesNotMatch(JSON.stringify(result), /DANONE|LAFAYETTE|75009|ALICE/);
+      }
+    }
+  });
+
+  it('applies establishment restrictions without hiding an unrestricted legal name', async () => {
+    const company = { ...DANONE_RECORD, siege: { ...DANONE_RECORD.siege, statut_diffusion: 'P' } };
+    const service = new CompaniesService({ inseeProvider: {
+      search: async () => ({ results: [company], totalResults: 1 }),
+    } });
+    const details = (await service.lookupCompany(company.siege.siret)).payload;
+    assert.equal(details.nom_complet, 'DANONE');
+    assert.equal(details.adresse, null);
+    assert.equal(details.etablissement_recherche.adresse, null);
+    assert.equal((await service.searchPreview('Danone')).payload.results[0].commune, null);
+  });
+
   it('mappe correctement les statuts administratifs sans convertir inconnu en Fermé', () => {
     assert.equal(mapAdministrativeStatus('A'), 'Actif');
     assert.equal(mapAdministrativeStatus('C'), 'Fermé');

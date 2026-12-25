@@ -48,6 +48,8 @@ services:
 
   migrate:
     <<: *app
+    logging:
+      driver: none
     network_mode: none
     depends_on:
       db:

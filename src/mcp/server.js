@@ -2,9 +2,6 @@
 
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
-const { x402Client, x402HTTPClient } = require('@x402/core/client');
-const { registerExactEvmScheme } = require('@x402/evm/exact/client');
-const { privateKeyToAccount } = require('viem/accounts');
 const { NETWORK_BY_ID, LIMITS, DATA_SOURCE_NOTICE } = require('../config/constants');
 const { createLogger } = require('../config/logger');
 const { verifyFrenchCompanyInputSchema } = require('../validators/mcpSchemas');
@@ -155,6 +152,10 @@ function parsePaymentReceipt(response) {
  * La clé ne quitte jamais ce processus et n'est jamais transmise au modèle IA.
  */
 function createDefaultPaymentSigner(privateKey, networkConfig, limit) {
+  const { x402Client, x402HTTPClient } = require('@x402/core/client');
+  const { registerExactEvmScheme } = require('@x402/evm/exact/client');
+  const { privateKeyToAccount } = require('viem/accounts');
+
   const account = privateKeyToAccount(privateKey);
   const client = new x402Client();
   registerExactEvmScheme(client, { signer: account });

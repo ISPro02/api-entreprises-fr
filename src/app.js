@@ -11,12 +11,6 @@ const { PaymentsRepository } = require('./database/repositories/paymentsRepo');
 const { UsageRepository } = require('./database/repositories/usageRepo');
 const { InseeProvider } = require('./providers/inseeProvider');
 const { CompaniesService } = require('./services/companiesService');
-const { AccountService } = require('./services/accountService');
-const { StripeService } = require('./services/stripeService');
-const { createStripeClient } = require('./payments/stripe/stripeClient');
-const { StripeWebhookHandler } = require('./payments/stripe/webhookHandler');
-const { SettlementGuard } = require('./payments/x402/settlementGuard');
-const { createX402CompanyMiddleware } = require('./services/x402Service');
 const {
   requestIdMiddleware,
   createHelmetMiddleware,
@@ -34,6 +28,13 @@ const { createAccountControllers } = require('./controllers/accountController');
 const { createRoutes } = require('./routes');
 
 function createCloudServices({ config, overrides, pool, usersRepo, creditsRepo, paymentsRepo, usageRepo, pricingCatalog, logger }) {
+  const { AccountService } = require('./services/accountService');
+  const { StripeService } = require('./services/stripeService');
+  const { createStripeClient } = require('./payments/stripe/stripeClient');
+  const { StripeWebhookHandler } = require('./payments/stripe/webhookHandler');
+  const { SettlementGuard } = require('./payments/x402/settlementGuard');
+  const { createX402CompanyMiddleware } = require('./services/x402Service');
+
   const accountService =
     overrides.accountService ||
     (creditsRepo && paymentsRepo ? new AccountService({ creditsRepo, paymentsRepo }) : null);

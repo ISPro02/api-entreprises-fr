@@ -19,13 +19,21 @@ function mapAdministrativeStatus(code) {
   return 'Inconnu';
 }
 
+// Apply upstream restrictions even if a provider returns populated fields.
+// This also covers partially disseminated units and individual establishment flags.
+function restricted(record) {
+  return [record?.statut_diffusion, record?.statut_diffusion_etablissement,
+    record?.statutDiffusionEtablissement, record?.statutDiffusionUniteLegale]
+    .some((value) => ['N', 'P'].includes(String(value).trim().toUpperCase()));
+}
+
 /**
  * Formate l'adresse complète du siège social en préservant null si absente.
  * @param {object|null|undefined} siege
  * @returns {string|null}
  */
 function formatAddress(siege) {
-  if (!siege) return null;
+  if (!siege || restricted(siege)) return null;
   if (typeof siege.adresse === 'string' && siege.adresse.trim()) {
     return siege.adresse.trim();
   }
@@ -49,7 +57,7 @@ function formatAddress(siege) {
  * @returns {Array<object>}
  */
 function formatOfficers(dirigeants, statutDiffusion) {
-  if (statutDiffusion === 'N') return [];
+  if (restricted({ statut_diffusion: statutDiffusion })) return [];
   if (!Array.isArray(dirigeants) || dirigeants.length === 0) return [];
 
   return dirigeants.slice(0, LIMITS.MAX_DIRIGEANTS_RETURNED).map((d) => {
@@ -85,13 +93,15 @@ function formatOfficers(dirigeants, statutDiffusion) {
 function formatCompanyRecord(company, meta = {}) {
   const vat = resolveCompanyVat(company);
   const siege = company.siege || null;
-  const totalDirigeants = Array.isArray(company.dirigeants) ? company.dirigeants.length : 0;
-  const dirigeants = formatOfficers(company.dirigeants, company.statut_diffusion);
+  const hide = restricted(company);
+  const hideLocation = hide || restricted(siege);
+  const totalDirigeants = !hide && Array.isArray(company.dirigeants) ? company.dirigeants.length : 0;
+  const dirigeants = hide ? [] : formatOfficers(company.dirigeants, company.statut_diffusion);
 
   return {
-    nom_complet: company.nom_complet || company.nom_raison_sociale || null,
-    nom_raison_sociale: company.nom_raison_sociale || null,
-    sigle: company.sigle || null,
+    nom_complet: hide ? null : company.nom_complet || company.nom_raison_sociale || null,
+    nom_raison_sociale: hide ? null : company.nom_raison_sociale || null,
+    sigle: hide ? null : company.sigle || null,
     siren: company.siren || null,
     siret_siege: siege?.siret || null,
     statut: mapAdministrativeStatus(company.etat_administratif),
@@ -101,9 +111,9 @@ function formatCompanyRecord(company, meta = {}) {
     date_fermeture: company.date_fermeture || null,
     activite_principale: company.activite_principale || null,
     nature_juridique: company.nature_juridique || null,
-    adresse: formatAddress(siege),
-    code_postal: siege?.code_postal || null,
-    commune: siege?.libelle_commune || null,
+    adresse: hideLocation ? null : formatAddress(siege),
+    code_postal: hideLocation ? null : siege?.code_postal || null,
+    commune: hideLocation ? null : siege?.libelle_commune || null,
     dirigeants,
     dirigeants_tronques: totalDirigeants > LIMITS.MAX_DIRIGEANTS_RETURNED,
     numero_tva_intracommunautaire: vat.value,
@@ -117,7 +127,8 @@ function formatCompanyRecord(company, meta = {}) {
             est_siege: Boolean(meta.etablissementMatch.est_siege),
             statut: mapAdministrativeStatus(meta.etablissementMatch.etat_administratif),
             etat_administratif_code: meta.etablissementMatch.etat_administratif || null,
-            adresse: formatAddress(meta.etablissementMatch),
+            adresse: hide || (hideLocation && siege?.siret === meta.etablissementMatch.siret)
+              ? null : formatAddress(meta.etablissementMatch),
             activite_principale: meta.etablissementMatch.activite_principale || null,
           },
         }
@@ -130,13 +141,15 @@ function formatCompanyRecord(company, meta = {}) {
  */
 function formatCompanySummary(company) {
   const siege = company.siege || null;
+  const hide = restricted(company);
+  const hideLocation = hide || restricted(siege);
   return {
-    nom_complet: company.nom_complet || company.nom_raison_sociale || null,
+    nom_complet: hide ? null : company.nom_complet || company.nom_raison_sociale || null,
     siren: company.siren || null,
     siret_siege: siege?.siret || null,
     statut: mapAdministrativeStatus(company.etat_administratif),
-    code_postal: siege?.code_postal || null,
-    commune: siege?.libelle_commune || null,
+    code_postal: hideLocation ? null : siege?.code_postal || null,
+    commune: hideLocation ? null : siege?.libelle_commune || null,
     activite_principale: company.activite_principale || null,
   };
 }
@@ -291,6 +304,7 @@ class CompaniesService {
     // 3. Recherche textuelle par dénomination : gestion explicite de l'ambiguïté
     const normalizedSearch = classified.value.toLowerCase();
     const exactNameMatches = upstream.results.filter((c) => {
+      if (restricted(c)) return false;
       const nc = (c.nom_complet || '').toLowerCase();
       const rs = (c.nom_raison_sociale || '').toLowerCase();
       return nc === normalizedSearch || rs === normalizedSearch;
@@ -356,6 +370,7 @@ class CompaniesService {
     const payload = {
       query: classified.value,
       query_type: classified.type,
+      retrieved_at: new Date().toISOString(),
       checksum_valid: classified.validChecksum,
       total_results: upstream.totalResults,
       results: upstream.results.slice(0, boundedLimit).map(formatCompanySummary),
