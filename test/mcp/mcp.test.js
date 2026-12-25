@@ -289,3 +289,39 @@ describe('MCP concurrent budget reservations', () => {
     assert.equal(mcp.policy.paymentsCount, 1);
   });
 });
+
+describe('Persistent stdio spending cap', () => {
+  it('survives a process restart and fails closed on contention or corruption', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { spawnSync } = require('node:child_process');
+    const { chargeLocalBudget } = require('../../src/mcp/localBudget');
+    const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'payer-'));
+    const params = { payer: PAY_TO, chainId: 84532, amount: 150000n, limit: 150000n };
+    try {
+      const first = spawnSync(process.execPath, ['-e',
+        "require('./src/mcp/localBudget').chargeLocalBudget({ payer: process.argv[1], " +
+        "chainId: 84532, amount: 150000n, limit: 150000n }, process.argv[2])", PAY_TO, home],
+      { cwd: path.resolve(__dirname, '../..') });
+      assert.equal(first.status, 0);
+      assert.throws(() => chargeLocalBudget(params, home), /exceeded/);
+      chargeLocalBudget({ ...params, payer: ATTACKER }, home);
+      const file = path.join(home, '.mcp-entreprises-fr', '84532-' + PAY_TO + '.spent');
+      fs.mkdirSync(file + '.lock');
+      assert.throws(() => chargeLocalBudget(params, home), /locked/);
+      fs.rmdirSync(file + '.lock');
+      fs.writeFileSync(file, 'invalid');
+      assert.throws(() => chargeLocalBudget(params, home), /Unreadable/);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('does not advertise a credit debit as a read-only operation', () => {
+    const mcp = createMcpServerInstance({
+      env: { API_BASE_URL: 'https://api.example.com', API_KEY: 'test-only' },
+    });
+    assert.equal(mcp.verifyAnnotations.readOnlyHint, false);
+    assert.equal(mcp.verifyAnnotations.idempotentHint, false);
+  });
+});
