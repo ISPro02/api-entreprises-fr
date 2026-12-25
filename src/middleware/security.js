@@ -14,6 +14,10 @@ function requestIdMiddleware(req, res, next) {
   const isSafe = typeof incoming === 'string' && /^[a-zA-Z0-9._-]{1,64}$/.test(incoming);
   const requestId = isSafe ? incoming : crypto.randomUUID();
   req.id = requestId;
+  // Never reuse a private balance or a paid response across requests.
+  if (/^\/(?:api\/(?:account|company|stripe)|mcp)(?:\/|$)/i.test(req.path)) {
+    res.setHeader('Cache-Control', 'private, no-store');
+  }
   res.setHeader('X-Request-Id', requestId);
   next();
 }
@@ -61,11 +65,14 @@ function createCorsMiddleware(config) {
       'Content-Type',
       'Authorization',
       'X-API-Key',
+      'MCP-Protocol-Version',
       'X-PAYMENT',
       'PAYMENT-SIGNATURE',
       'X-Request-Id',
     ],
     exposedHeaders: [
+      'X-Refund-Review',
+      'PAYMENT-REQUIRED',
       'X-PAYMENT-RESPONSE',
       'PAYMENT-RESPONSE',
       'X-Request-Id',
