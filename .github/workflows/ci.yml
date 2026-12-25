@@ -23,6 +23,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Test installation with disposable volumes and local company fixtures
+        env:
+          BUSINESS_SOURCE_CHECK: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[source-check]') }}
         run: bash test/business/installation.sh
 
   quality-and-tests:
@@ -344,8 +346,13 @@ jobs:
           main().catch(() => { console.error('CDP sandbox validation failed at: ' + stage); process.exitCode = 1; });
           NODE
 
+      - name: Report pending settlement when the test faucet is rate limited
+        if: contains(github.event.head_commit.message, '[sepolia-on-rerun]') && github.run_attempt == 1
+        run: |
+          echo 'Base Sepolia settlement pending. Re-run the CDP job after the faucet quota resets. Do not merge this attempt.' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Verify and settle test USDC with an ephemeral payer
-        if: contains(github.event.head_commit.message, '[sepolia]')
+        if: contains(github.event.head_commit.message, '[sepolia]') || (contains(github.event.head_commit.message, '[sepolia-on-rerun]') && github.run_attempt > 1)
         env:
           CDP_API_KEY_ID: ${{ secrets.STAGING_CDP_API_KEY_ID }}
           CDP_API_KEY_SECRET: ${{ secrets.STAGING_CDP_API_KEY_SECRET }}

@@ -13,6 +13,8 @@ COPY --from=dependencies /build/business-dependencies.json ./
 COPY src/ ./src/
 COPY scripts/business-init.js scripts/business-admin.js ./scripts/
 COPY mcp-server.js ./
+# Private source checkouts can use umask 077. Runtime code must remain readable by the node user.
+RUN chmod -R a+rX src scripts mcp-server.js
 ENV NODE_ENV=production API_EDITION=business
 USER node
 CMD ["node", "src/server.js"]

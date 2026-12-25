@@ -70,6 +70,17 @@ check 404 -X POST "$base/mcp"
 make_header issue old
 check 400 -H "@$work/old" "$base/api/company"
 echo 'Fresh private install and API key issuance verified'
+if [[ "${BUSINESS_SOURCE_CHECK:-false}" == true && "${GITHUB_EVENT_NAME:-}" == push &&
+      "${GITHUB_REF:-}" == refs/heads/refonte/stripe-x402-validation ]]; then
+  # Only a public corporate identifier goes to the official service. Do not log the response.
+  check 200 -H "@$work/old" "$base$lookup"
+  node - "$work/body" <<'NODE'
+const result = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
+if (result.siren !== '552032534' || result.meta?.exact_match !== true ||
+    result.meta?.source !== 'recherche-entreprises.api.gouv.fr') process.exit(1);
+console.log('Business lookup from the official company API verified');
+NODE
+fi
 docker compose exec -T api node <<'NODE'
 const assert = require('node:assert/strict');
 const { loadConfig } = require('./src/config/env');
@@ -139,10 +150,12 @@ if [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF:-}" == refs/heads/refont
   root="$PWD"
   candidate=$(git rev-parse --verify HEAD)
   git merge-base --is-ancestor "$baseline" "$candidate"
-  git worktree add --detach "$work/previous" "$baseline"
+  # The baseline image predates the fix for operator checkouts created with umask 077.
+  (umask 022 && git worktree add --detach "$work/previous" "$baseline")
   (
     cd "$work/previous"
     docker compose build init
+    docker compose run --rm --no-deps -T migrate node -e "require('node:fs').accessSync('scripts/business-admin.js', 4)"
     docker compose up -d --wait --wait-timeout 120 api
     make_header issue legacy
     bash scripts/business-update.sh "$root" "$candidate" "$work/prior-backup"
