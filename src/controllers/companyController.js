@@ -1,5 +1,7 @@
 'use strict';
 
+const { randomUUID } = require('node:crypto');
+const { ForbiddenError } = require('../utils/errors');
 const { sha256Hex } = require('../utils/crypto');
 const { PaymentRequiredError } = require('../utils/errors');
 
@@ -53,12 +55,17 @@ function createCompanyControllers({
     const { q } = req.validated.query;
     const isCreditAuth = Boolean(req.auth);
     const creditCost = config.CREDITS_PER_COMPANY_LOOKUP;
+    // Client correlation headers must never determine ledger identity.
+    const operationId = randomUUID();
     let debited = false;
     let remainingCredits = null;
 
     try {
       // Parcours Crédits (clé API authentifiée)
       if (isCreditAuth) {
+        if (!req.auth.scopes?.includes('company:read')) {
+          throw new ForbiddenError('Permission company:read requise.');
+        }
         if (!creditsRepo) {
           throw new PaymentRequiredError('Système de crédits indisponible.');
         }
@@ -66,7 +73,7 @@ function createCompanyControllers({
         const debit = await creditsRepo.debitCredits({
           accountId: req.auth.accountId,
           amount: creditCost,
-          requestId: req.id,
+          requestId: operationId,
           description: 'Consultation /api/company',
         });
 
@@ -78,7 +85,8 @@ function createCompanyControllers({
           });
         }
 
-        debited = debit.applied;
+        if (!debit.applied) throw new PaymentRequiredError('Débit non confirmé.');
+        debited = true;
         remainingCredits = debit.balance;
       }
 
@@ -116,7 +124,7 @@ function createCompanyControllers({
           await creditsRepo.refundFailedUsage({
             accountId: req.auth.accountId,
             amount: creditCost,
-            requestId: req.id,
+            requestId: operationId,
             reason: `Annulation débit (${err.code || 'ERROR'})`,
           });
         } catch {
