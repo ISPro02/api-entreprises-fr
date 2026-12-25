@@ -27,3 +27,9 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Private installation and recovery material
+*.dump
+*.backup
+*.token
+backups/

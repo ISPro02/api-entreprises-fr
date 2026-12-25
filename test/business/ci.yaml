@@ -1,0 +1,8 @@
+# Local test overlay only. No external provider traffic or payment configuration.
+services:
+  api:
+    environment:
+      NODE_OPTIONS: --require=/fixtures/provider.cjs
+    volumes:
+      - ./test/business/provider.cjs:/fixtures/provider.cjs:ro
+      - ./test/helpers/fixtures.js:/fixtures/fixtures.js:ro

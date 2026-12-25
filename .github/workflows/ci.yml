@@ -11,6 +11,19 @@ permissions:
   contents: read
 
 jobs:
+  business-installation:
+    name: Business private Docker installation and recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test installation with disposable volumes and local company fixtures
+        run: bash test/business/installation.sh
+
   quality-and-tests:
     name: Lint, Tests & Security Audit
     runs-on: ubuntu-latest

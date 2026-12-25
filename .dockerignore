@@ -1,0 +1,9 @@
+**
+!package.json
+!package-lock.json
+!src/
+!src/**/*.js
+!src/database/migrations/*.sql
+!scripts/
+!scripts/business-*.js
+!mcp-server.js

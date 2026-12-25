@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Run only on a disposable GitHub runner. Never reuse a host project or credentials.
+set -euo pipefail
+umask 077
+[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]]
+export COMPOSE_PROJECT_NAME="business-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+export BUSINESS_PORT=18080
+restore="restore-$COMPOSE_PROJECT_NAME"
+work=$(mktemp -d "$RUNNER_TEMP/business.XXXXXXXX")
+cleanup() {
+  docker compose -p "$restore" down --volumes --remove-orphans >/dev/null 2>&1 || true
+  docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+admin() {
+  docker compose run -T --rm --no-deps migrate node scripts/business-admin.js "$@" reader@example.invalid
+}
+check() {
+  local expected=$1
+  shift
+  local code
+  code=$(curl -sS --max-time 10 -o "$work/body" -w '%{http_code}' "$@")
+  if [[ "$code" != "$expected" ]]; then
+    echo "Expected HTTP $expected, received $code" >&2
+    exit 1
+  fi
+}
+make_header() {
+  admin "$1" > "$work/token"
+  grep -Eq '^ak_live_[a-zA-Z0-9_-]{32}$' "$work/token"
+  printf 'X-API-Key: %s\n' "$(cat "$work/token")" > "$work/$2"
+}
+base=http://127.0.0.1:18080
+lookup=/api/company?q=552032534
+docker compose config -q
+docker compose build --pull init
+docker compose up -d --wait --wait-timeout 120 api
+test "$(docker compose port api 3000)" = '127.0.0.1:18080'
+test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$(docker compose ps -q db)")" = none
+docker compose exec -T api sh -ec 'test "$(id -u)" != 0 && test ! -e /run/owner/password && test ! -w /app && test ! -e /app/.env'
+check 200 "$base/ready"
+check 200 "$base/"
+grep -q '"edition":"business"' "$work/body"
+check 401 "$base$lookup"
+check 401 "$base/api/companies/search?q=danone"
+check 404 -X POST "$base/api/stripe/checkout"
+check 404 -X POST "$base/mcp"
+make_header issue old
+check 400 -H "@$work/old" "$base/api/company"
+echo 'Fresh private install and API key issuance verified'
+docker compose exec -T api node <<'NODE'
+const assert = require('node:assert/strict');
+const { loadConfig } = require('./src/config/env');
+const { createPool } = require('./src/database/pool');
+const pool = createPool(loadConfig());
+(async () => {
+  const { rows } = await pool.query("SELECT current_user, scopes FROM api_keys");
+  assert.equal(rows[0].current_user, 'business_reader');
+  assert.deepEqual(rows[0].scopes, ['company:read']);
+  for (const sql of ['SELECT * FROM payment_transactions LIMIT 0', 'SELECT * FROM credit_ledger LIMIT 0',
+    'UPDATE api_keys SET scopes=scopes WHERE false', 'DELETE FROM users WHERE false',
+    'CREATE TABLE denied_check (id int)']) {
+    await assert.rejects(pool.query(sql), { code: '42501' });
+  }
+})().catch(() => { console.error('Permission check failed'); process.exitCode = 1; })
+  .finally(() => pool.end());
+NODE
+echo 'PostgreSQL role restrictions verified'
+
+# Recreate services against their existing volumes and verify both transports with a local fixture.
+export COMPOSE_FILE=compose.yaml:test/business/ci.yaml BUSINESS_MCP_HTTP=true
+docker compose down
+docker compose up -d --wait --wait-timeout 120 api
+check 200 -H "@$work/old" "$base$lookup"
+grep -q '552032534' "$work/body"
+check 200 -H "@$work/old" "$base/api/companies/search?q=danone"
+check 200 -H "@$work/old" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"verify_french_company","arguments":{"query":"552032534"}}}' "$base/mcp"
+grep -q '552032534' "$work/body"
+make_header rotate next
+check 401 -H "@$work/old" "$base$lookup"
+check 200 -H "@$work/next" "$base$lookup"
+echo 'Restart, REST, MCP and atomic replacement verified'
+bash scripts/business-backup.sh "$work/backup"
+bash scripts/business-restore.sh "$work/backup" "$restore" 18081
+check 401 -H "@$work/old" "http://127.0.0.1:18081$lookup"
+check 200 -H "@$work/next" "http://127.0.0.1:18081$lookup"
+if bash scripts/business-restore.sh "$work/backup" "$restore" 18081; then exit 1; fi
+admin revoke
+check 401 -H "@$work/next" "$base$lookup"
+check 200 -H "@$work/next" "http://127.0.0.1:18081$lookup"
+docker compose logs --no-color > "$work/private-log"
+if grep -Eq 'ak_live_[A-Za-z0-9_-]{32}' "$work/private-log" || grep -Fqf "$work/backup/pepper" "$work/private-log"; then
+  echo 'Credential hygiene check failed' >&2
+  exit 1
+fi
+echo 'Backup, independent restore, revocation, log privacy and overwrite refusal verified'
