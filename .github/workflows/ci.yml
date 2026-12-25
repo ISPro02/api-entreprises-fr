@@ -338,6 +338,8 @@ jobs:
         with:
           node-version: 22
       - name: Validate isolated manifest with official publisher
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           node scripts/prepare-registry.js --fixture
@@ -346,7 +348,8 @@ jobs:
           cd "$work"
           release=https://api.github.com/repos/modelcontextprotocol/registry/releases/tags/v1.8.42
           asset=mcp-publisher_linux_amd64.tar.gz
-          digest="$(curl -fsSL --retry 3 "$release" | jq -er --arg name "$asset" '.assets[] | select(.name == $name) | .digest | select(startswith("sha256:"))')"
+          digest="$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$release" | jq -er --arg name "$asset" '.assets[] | select(.name == $name) | .digest | select(startswith("sha256:"))')"
+          unset GH_TOKEN
           curl -fsSL --retry 3 "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.42/$asset" -o publisher.tgz
           echo "${digest#sha256:}  publisher.tgz" | sha256sum --check
           tar -xzf publisher.tgz mcp-publisher
