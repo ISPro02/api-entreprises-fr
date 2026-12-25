@@ -1,9 +1,8 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { ForbiddenError } = require('../utils/errors');
+const { ForbiddenError, PaymentRequiredError } = require('../utils/errors');
 const { sha256Hex } = require('../utils/crypto');
-const { PaymentRequiredError } = require('../utils/errors');
 
 /**
  * Contrôleurs REST pour la recherche et la consultation des entreprises françaises.
@@ -120,15 +119,24 @@ function createCompanyControllers({
     } catch (err) {
       // Ne jamais facturer une erreur client (400/404) ou serveur (5xx)
       if (debited && creditsRepo && req.auth) {
-        try {
-          await creditsRepo.refundFailedUsage({
-            accountId: req.auth.accountId,
-            amount: creditCost,
-            requestId: operationId,
-            reason: `Annulation débit (${err.code || 'ERROR'})`,
-          });
-        } catch {
-          // Journalisé via le pool/error handler
+        // A lost acknowledgement can hide a committed refund. Reuse its ledger key.
+        const refund = {
+          accountId: req.auth.accountId,
+          amount: creditCost,
+          requestId: operationId,
+          reason: 'Annulation débit de consultation',
+        };
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            const result = await creditsRepo.refundFailedUsage(refund);
+            if (result.applied || result.duplicate) break;
+          } catch {
+            // Preserve the original upstream error and never log raw database errors.
+          }
+          if (attempt === 2) {
+            req.log?.error({ operationId, requestId: req.id }, 'REST refund requires reconciliation');
+            if (!res.headersSent) res.setHeader('X-Refund-Review', operationId);
+          }
         }
       }
 
