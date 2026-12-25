@@ -67,6 +67,10 @@ class StripeWebhookHandler {
             status = await this._handleChargeRefunded(client, event);
             break;
 
+          case 'charge.dispute.closed':
+            status = await this._handleDisputeClosed(client, event);
+            break;
+
           case 'charge.dispute.created':
             status = await this._handleDisputeCreated(client, event);
             break;
@@ -286,6 +290,59 @@ class StripeWebhookHandler {
     return 'processed';
   }
 
+  async _handleDisputeClosed(client, event) {
+    const dispute = event.data?.object;
+    const intent = typeof dispute?.payment_intent === 'string'
+      ? dispute.payment_intent : dispute?.payment_intent?.id;
+    if (!intent || !dispute.id || !['won', 'lost', 'warning_closed'].includes(dispute.status)) {
+      return 'ignored';
+    }
+    const { rows } = await client.query(
+      `SELECT * FROM payment_transactions
+       WHERE provider = 'stripe' AND type = 'purchase'
+         AND metadata->>'payment_intent_id' = $1 LIMIT 1 FOR UPDATE`, [intent]);
+    const purchase = rows[0];
+    const meta = purchase?.metadata;
+    if (!meta?.dispute_id) throw new Error('Dispute hold missing, retry after creation.');
+    if (meta.dispute_id !== dispute.id || meta.dispute_resolution) return 'ignored';
+
+    const lost = dispute.status === 'lost';
+    const refunded = Number(meta.refunded_amount_minor || 0);
+    const total = Number(purchase.amount_minor);
+    const refundTarget = Math.round(Number(purchase.credits_delta) * refunded / total);
+    // Older holds with overlapping refunds need reconciliation before release.
+    if (!lost && refunded && !Number.isSafeInteger(meta.refunded_at_hold)) {
+      throw new Error('Manual reconciliation required for legacy dispute.');
+    }
+    const held = await client.query(
+      `SELECT delta FROM credit_ledger WHERE account_id = $1 AND entry_type = 'dispute_hold'
+       AND idempotency_key = $2`, [purchase.account_id, 'stripe_dispute:' + dispute.id]);
+    const actual = -Number(held.rows[0]?.delta || 0);
+    const overlap = Math.max(0, refundTarget - (meta.refunded_at_hold || 0));
+    const release = lost ? 0 : Math.max(0, actual - overlap);
+    if (!Number.isSafeInteger(release)) throw new Error('Invalid dispute adjustment.');
+    if (release > 0) {
+      await this.creditsRepo.applyEntry({
+        client, accountId: purchase.account_id, delta: release, entryType: 'adjustment',
+        referenceType: 'stripe_dispute_release', referenceId: dispute.id,
+        idempotencyKey: 'stripe_dispute_release:' + dispute.id,
+        description: 'Release of held credits after dispute closure',
+      });
+    }
+    const status = refunded >= total ? 'refunded' : lost ? 'disputed' : 'completed';
+    await client.query(
+      `UPDATE payment_transactions SET status = $2, metadata = $3::jsonb,
+       updated_at = NOW() WHERE id = $1`,
+      [purchase.id, status, JSON.stringify({ ...meta, dispute_resolution: dispute.status,
+        dispute_hold_target: lost ? meta.dispute_hold_target : 0, released_credits: release })]);
+    await this.usageRepo.recordAudit({
+      actorType: 'stripe', actorId: event.id, action: 'stripe.dispute.closed',
+      resourceType: 'account', resourceId: purchase.account_id,
+      metadata: { disputeId: dispute.id, resolution: dispute.status, release },
+    }, client);
+    return 'processed';
+  }
+
   async _handleDisputeCreated(client, event) {
     const dispute = event.data?.object || {};
     const paymentIntentId =
@@ -316,7 +373,7 @@ class StripeWebhookHandler {
            metadata = $2::jsonb,
            updated_at = NOW()
        WHERE id = $1`,
-      [orig.id, JSON.stringify({ ...orig.metadata, dispute_id: dispute.id, dispute_reason: dispute.reason || null, dispute_hold_target: Number(orig.credits_delta) })]
+      [orig.id, JSON.stringify({ ...orig.metadata, dispute_id: dispute.id, refunded_at_hold: alreadyRefunded, dispute_reason: dispute.reason || null, dispute_hold_target: Number(orig.credits_delta) })]
     );
 
     if (orig.account_id && remaining > 0) {
