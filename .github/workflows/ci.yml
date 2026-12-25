@@ -324,8 +324,18 @@ jobs:
           main().catch(() => { console.error('CDP sandbox validation failed at: ' + stage); process.exitCode = 1; });
           NODE
 
+      - name: Verify and settle test USDC with an ephemeral payer
+        if: contains(github.event.head_commit.message, '[sepolia]')
+        env:
+          CDP_API_KEY_ID: ${{ secrets.STAGING_CDP_API_KEY_ID }}
+          CDP_API_KEY_SECRET: ${{ secrets.STAGING_CDP_API_KEY_SECRET }}
+          X402_PAY_TO: ${{ secrets.STAGING_X402_PAY_TO }}
+          NETWORK: base-sepolia
+          NODE_ENV: test
+        run: node test/x402/sepolia-smoke.js
+
   registry-validation:
-    name: Validate MCP registry metadata (offline fixture only)
+    name: Validate MCP registry metadata (test fixture only)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
