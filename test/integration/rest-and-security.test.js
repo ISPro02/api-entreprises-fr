@@ -157,6 +157,35 @@ describe('REST Integration & Security', () => {
     assert.equal((await creditsRepo.getBalance(accountId)).balance, 1);
   });
 
+  for (const outage of ['before commit', 'after commit', 'persistent']) {
+    it('reconciles REST compensation under a database outage: ' + outage, async () => {
+      await grantOne();
+      upstreamBehavior = async () => new Response('unavailable', { status: 503 });
+      const refund = creditsRepo.refundFailedUsage.bind(creditsRepo);
+      const ids = [];
+      creditsRepo.refundFailedUsage = async operation => {
+        ids.push(operation.requestId);
+        if (outage === 'persistent' || ids.length === 1) {
+          if (outage === 'after commit') await refund(operation);
+          throw new Error('private database detail');
+        }
+        return refund(operation);
+      };
+      const response = await request(appCtx.app).get('/api/company?q=552032534')
+        .set('X-API-Key', apiKey).set('X-Request-Id', 'customer-correlation').expect(502);
+      assert.equal(ids.length, 2);
+      assert.equal(ids[0], ids[1]);
+      assert.notEqual(ids[0], 'customer-correlation');
+      assert.ok(!response.text.includes('private database detail'));
+      const unresolved = outage === 'persistent';
+      assert.equal(response.headers['x-refund-review'], unresolved ? ids[0] : undefined);
+      const entries = await creditsRepo.listLedger(accountId);
+      assert.equal(entries.filter(e => e.entry_type === 'refund').length, unresolved ? 0 : 1);
+      assert.equal(await creditsRepo.computeLedgerBalance(accountId), unresolved ? 0 : 1);
+      assert.equal((await creditsRepo.getBalance(accountId)).balance, unresolved ? 0 : 1);
+    });
+  }
+
   afterEach(async () => {
     await dbCtx.close();
   });
