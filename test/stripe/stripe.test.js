@@ -306,4 +306,48 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
     assert.equal((await creditsRepo.getBalance(accountId)).balance, 20);
     assert.equal(await creditsRepo.computeLedgerBalance(accountId), 20);
   });
+
+  for (const [status, spent, before, during, expected] of [
+    ['won', 40, 0, 0, 10],
+    ['lost', 40, 0, 0, 0],
+    ['won', 40, 0, 90, 5],
+    ['won', 0, 180, 450, 25],
+    ['warning_closed', 0, 0, 0, 50],
+    ['won', 0, 0, 900, 0],
+    ['won', 50, 0, 0, 0],
+  ]) {
+    it('reconciles ' + status + ' dispute with spent/refunds ' + [spent, before, during], async () => {
+      const deliver = async (id, type, object) => {
+        const signed = signStripeTestPayload({ id, type, data: { object } });
+        await request(appCtx.app).post('/api/stripe/webhook')
+          .set('Content-Type', 'application/json')
+          .set('Stripe-Signature', signed.header).send(signed.payload).expect(200);
+      };
+      const payment = { payment_intent: 'pi_close', currency: 'eur' };
+      await deliver('evt_buy', 'checkout.session.completed', {
+        ...payment, id: 'cs_test_close', payment_status: 'paid', amount_total: 900,
+        metadata: { account_id: accountId, credits: '50', pack_id: 'starter' },
+      });
+      if (spent) await creditsRepo.debitCredits({ accountId, amount: spent, requestId: 'used' });
+      const refund = amount => deliver('evt_refund_' + amount, 'charge.refunded', {
+        ...payment, id: 'ch_close', amount: 900, amount_refunded: amount,
+      });
+      if (before) await refund(before);
+      const dispute = { ...payment, id: 'dp_close', reason: 'fraudulent' };
+      await deliver('evt_open', 'charge.dispute.created', dispute);
+      if (during) await refund(during);
+      const close = id => deliver(id, 'charge.dispute.closed', { ...dispute, status });
+      await Promise.all([close('evt_finish_a'), close('evt_finish_b')]);
+      await close('evt_finish_a');
+      assert.equal((await creditsRepo.getBalance(accountId)).balance, expected);
+      assert.equal(await creditsRepo.computeLedgerBalance(accountId), expected);
+      const ledger = await creditsRepo.listLedger(accountId);
+      assert.equal(ledger.filter(row => row.reference_type === 'stripe_dispute_release').length,
+        expected > 0 ? 1 : 0);
+      if (during !== 900) {
+        await refund(900);
+        assert.equal(await creditsRepo.computeLedgerBalance(accountId), 0);
+      }
+    });
+  }
 });
