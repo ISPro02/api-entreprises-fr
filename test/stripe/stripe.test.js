@@ -87,6 +87,30 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
     });
   });
 
+  it('rejects signed live or ambiguous events before a test account can be credited', async () => {
+    const deliver = (livemode, status) => {
+      const signed = signStripeTestPayload({
+        id: 'evt_isolation', type: 'checkout.session.completed', livemode,
+        data: { object: {
+          id: 'cs_test_isolation', payment_status: 'paid', payment_intent: 'pi_isolation',
+          amount_total: 900, currency: 'eur',
+          metadata: { account_id: accountId, credits: '50', pack_id: 'starter' },
+        } },
+      });
+      return request(appCtx.app).post('/api/stripe/webhook')
+        .set('Content-Type', 'application/json')
+        .set('Stripe-Signature', signed.header).send(signed.payload).expect(status);
+    };
+    for (const mode of [true, undefined, null, 'false']) {
+      await deliver(mode, 400);
+      assert.equal((await creditsRepo.listLedger(accountId)).length, 0);
+    }
+    await deliver(false, 200);
+    await deliver(false, 200);
+    assert.equal(await creditsRepo.computeLedgerBalance(accountId), 50);
+    assert.equal((await creditsRepo.listLedger(accountId)).length, 1);
+  });
+
   afterEach(async () => {
     await dbCtx.close();
   });
