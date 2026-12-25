@@ -104,7 +104,7 @@ class StripeService {
 
     if (!session?.id || !Number.isSafeInteger(session.amount_total) || session.amount_total <= 0 ||
         !session.currency || (pack.currency && pack.currency !== session.currency.toLowerCase()) ||
-        (pack.amountMinor != null && session.amount_total !== pack.amountMinor * quantity)) {
+        (Number.isSafeInteger(pack.amountMinor) && session.amount_total !== pack.amountMinor * quantity)) {
       throw new BadRequestError('Stripe Checkout ne correspond pas au tarif configuré.');
     }
 

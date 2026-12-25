@@ -31,22 +31,22 @@ async function runSmokeTests() {
   try {
     const resHealth = await fetch(`${baseUrl}/health`);
     assert.strictEqual(resHealth.status, 200, 'GET /health doit retourner 200');
-    console.log('✔ GET /health -> 200');
+    process.stdout.write('✔ GET /health -> 200\n');
 
     const resRoot = await fetch(`${baseUrl}/`);
     assert.strictEqual(resRoot.status, 200, 'GET / doit retourner 200');
-    console.log('✔ GET / -> 200');
+    process.stdout.write('✔ GET / -> 200\n');
 
     const resBad = await fetch(`${baseUrl}/api/company`);
     assert.strictEqual(resBad.status, 400, 'GET /api/company sans q doit retourner 400');
-    console.log('✔ GET /api/company (sans q) -> 400');
+    process.stdout.write('✔ GET /api/company (sans q) -> 400\n');
 
     const { verifyAnnotations, searchPreviewAnnotations } = createMcpServerInstance({
       env: { API_BASE_URL: baseUrl, MCP_ALLOW_HTTP_LOCALHOST: 'true' },
     });
     assert.strictEqual(searchPreviewAnnotations.readOnlyHint, true);
     assert.strictEqual(verifyAnnotations.openWorldHint, true);
-    console.log('✔ Serveur MCP initialisé (mode manuel sans signature par défaut)');
+    process.stdout.write('✔ Serveur MCP initialisé (mode manuel sans signature par défaut)\n');
   } catch (err) {
     failures += 1;
     console.error('✖ Échec smoke test :', err.message);

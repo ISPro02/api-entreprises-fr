@@ -1,5 +1,7 @@
 'use strict';
 
+const { withTransaction } = require('../../database/pool');
+
 /**
  * Garde anti-replay hybride (PostgreSQL + mémoire in-flight) pour éviter le double
  * traitement d'un même nonce EIP-3009 lors de requêtes concurrentes x402.
@@ -65,33 +67,37 @@ class SettlementGuard {
 
     if (!this.paymentsRepo) return;
 
-    await this.paymentsRepo.finalizeX402Transaction({
-      network,
-      payerAddress,
-      nonce,
-      status: 'settled',
-      txHash,
-    });
-
-    await this.paymentsRepo.upsertPaymentTransaction(this.paymentsRepo.pool, {
-      accountId: null,
-      provider: 'x402',
-      externalId: txHash || `${network}:${payerAddress}:${nonce}`,
-      type: 'per_request',
-      status: 'completed',
-      amountMinor: Number(amountAtomic),
-      currency: 'USDC',
-      creditsDelta: 0,
-      metadata: {
+    return withTransaction(this.paymentsRepo.pool, async client => {
+      const updated = await this.paymentsRepo.finalizeX402Transaction({
         network,
-        payer_address: payerAddress,
-        pay_to_address: payToAddress,
-        asset_address: assetAddress,
-        amount_atomic: String(amountAtomic),
-        endpoint,
-        request_id: requestId,
-        tx_hash: txHash,
-      },
+        payerAddress,
+        nonce,
+        status: 'settled',
+        txHash,
+      }, client);
+      if (!updated) return false;
+
+      await this.paymentsRepo.upsertPaymentTransaction(client, {
+        accountId: null,
+        provider: 'x402',
+        externalId: txHash || `${network}:${payerAddress}:${nonce}`,
+        type: 'per_request',
+        status: 'completed',
+        amountMinor: Number(amountAtomic),
+        currency: 'USDC',
+        creditsDelta: 0,
+        metadata: {
+          network,
+          payer_address: payerAddress,
+          pay_to_address: payToAddress,
+          asset_address: assetAddress,
+          amount_atomic: String(amountAtomic),
+          endpoint,
+          request_id: requestId,
+          tx_hash: txHash,
+        },
+      });
+      return true;
     });
   }
 

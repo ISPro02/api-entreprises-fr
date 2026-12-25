@@ -146,15 +146,15 @@ class PaymentsRepository {
     return res.rows.length > 0 ? res.rows[0].id : null;
   }
 
-  async finalizeX402Transaction({ network, payerAddress, nonce, status, txHash = null, errorReason = null }) {
-    await this.pool.query(
+  async finalizeX402Transaction({ network, payerAddress, nonce, status, txHash = null, errorReason = null }, client = this.pool) {
+    const result = await client.query(
       `UPDATE x402_transactions
        SET status = $4::varchar,
            tx_hash = COALESCE($5, tx_hash),
            error_reason = $6,
            settled_at = CASE WHEN $4::varchar = 'settled' THEN NOW() ELSE settled_at END
        WHERE network = $1 AND payer_address = $2 AND nonce = $3
-         AND status <> 'settled'`,
+         AND status <> 'settled' RETURNING id`,
       [
         network,
         payerAddress.toLowerCase(),
@@ -164,6 +164,7 @@ class PaymentsRepository {
         errorReason ? String(errorReason).slice(0, 255) : null,
       ]
     );
+    return result.rows.length === 1;
   }
 }
 

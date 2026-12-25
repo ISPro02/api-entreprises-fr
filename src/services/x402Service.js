@@ -87,7 +87,7 @@ function createX402CompanyMiddleware({
   // Hook anti-replay avant règlement effectif
   resourceServer.onBeforeSettle(async (context) => {
     const auth = extractEvmAuthorization(context.paymentPayload);
-    if (!auth) return;
+    if (!auth) return { abort: true, reason: 'Missing EVM authorization' };
 
     const claim = await settlementGuard.claim({
       network: context.requirements.network,
@@ -114,7 +114,7 @@ function createX402CompanyMiddleware({
     if (!auth) return;
 
     const txHash = context.result?.transaction || null;
-    await settlementGuard
+    const recorded = await settlementGuard
       .recordSettled({
         network: context.requirements.network,
         payerAddress: auth.payerAddress,
@@ -132,6 +132,7 @@ function createX402CompanyMiddleware({
         }
       });
 
+    if (!recorded) return;
     if (logger) {
       logger.info(
         {

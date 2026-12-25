@@ -20,7 +20,6 @@ function notFoundHandler(req, res) {
  * Ne renvoie JAMAIS de stack trace, secret ou détail interne au client.
  */
 function createErrorHandler(logger) {
-  // eslint-disable-next-line no-unused-vars
   return (err, req, res, _next) => {
     // Erreur de syntaxe JSON envoyée par le client (express.json)
     if (err && err.type === 'entity.parse.failed') {

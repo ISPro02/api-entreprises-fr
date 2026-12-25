@@ -29,7 +29,7 @@ async function push() {
     process.exit(1);
   }
 
-  console.log(`Envoi fast-forward vers origin/${targetBranch}...`);
+  process.stdout.write(`Envoi fast-forward vers origin/${targetBranch}...\n`);
 
   const pushResult = await git.push({
     fs,
@@ -42,14 +42,14 @@ async function push() {
   });
 
   if (pushResult.ok) {
-    console.log(`Branche '${targetBranch}' poussée avec succès.`);
+    process.stdout.write(`Branche '${targetBranch}' poussée avec succès.\n`);
   } else {
-    console.error('Le push a été rejeté :', pushResult.error || pushResult);
+    console.error('Le push a été rejeté.');
     process.exit(1);
   }
 }
 
-push().catch((err) => {
-  console.error('Échec du push :', err.message);
+push().catch(() => {
+  console.error('Échec du push.');
   process.exit(1);
 });

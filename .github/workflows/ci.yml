@@ -30,6 +30,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -38,7 +40,7 @@ jobs:
           cache: npm
 
       - name: Install dependencies cleanly
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Check for committed secrets / sensitive files
         run: |
@@ -48,7 +50,10 @@ jobs:
           fi
 
       - name: Lint code (ESLint)
-        run: npm run lint
+        run: npm run lint -- --max-warnings=0
+
+      - name: Smoke test local HTTP and MCP startup
+        run: npm run test:smoke
 
       - name: Run automated test suite (no real payments)
         env:
@@ -90,7 +95,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - name: Verify TLS and run migrations twice
         env:
           DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
@@ -168,7 +173,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - name: Validate sandbox price and create temporary checkout
         env:
           STRIPE_SECRET_KEY: ${{ secrets.STAGING_STRIPE_SECRET_KEY }}
@@ -297,7 +302,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - name: Check authenticated facilitator without settlement
         env:
           CDP_API_KEY_ID: ${{ secrets.STAGING_CDP_API_KEY_ID }}

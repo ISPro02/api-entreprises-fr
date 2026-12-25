@@ -169,6 +169,43 @@ describe('x402 SettlementGuard anti-replay & middleware Express v2', () => {
     await dbCtx.close();
   });
 
+  it('writes one payment for each settled nonce and ignores repeated finalization', async () => {
+    const repo = new PaymentsRepository(dbCtx.pool);
+    const guard = new SettlementGuard({ paymentsRepo: repo });
+    const payment = { network: 'eip155:84532', payerAddress: PAYER, payToAddress: PAY_TO,
+      assetAddress: NETWORKS.BASE_SEPOLIA.usdcAddress, amountAtomic: '150000', nonce: NONCE_1,
+      endpoint: '/api/company', txHash: '0x' + 'bb'.repeat(32) };
+    assert.equal((await guard.claim(payment)).allowed, true);
+    assert.equal(await guard.recordSettled(payment), true);
+    assert.equal(await guard.recordSettled({ ...payment, txHash: '0x' + 'cc'.repeat(32) }), false);
+    const rows = await dbCtx.pool.query("SELECT external_id FROM payment_transactions WHERE provider='x402'");
+    assert.deepEqual(rows.rows.map(row => row.external_id), [payment.txHash]);
+  });
+
+  it('rolls back both settlement writes on PostgreSQL failure and allows durable reconciliation', {
+    skip: !process.env.TEST_DATABASE_URL,
+  }, async () => {
+    const repo = new PaymentsRepository(dbCtx.pool);
+    const guard = new SettlementGuard({ paymentsRepo: repo });
+    const payment = { network: 'eip155:84532', payerAddress: PAYER, payToAddress: PAY_TO,
+      assetAddress: NETWORKS.BASE_SEPOLIA.usdcAddress, amountAtomic: '150000', nonce: NONCE_1,
+      endpoint: '/api/company', txHash: '0x' + 'cc'.repeat(32) };
+    await guard.claim(payment);
+    const save = repo.upsertPaymentTransaction.bind(repo);
+    repo.upsertPaymentTransaction = async (...args) => {
+      await save(...args);
+      throw new Error('simulated interrupted commit');
+    };
+    await assert.rejects(() => guard.recordSettled(payment), /interrupted commit/);
+    const state = await dbCtx.pool.query('SELECT status, tx_hash FROM x402_transactions');
+    assert.deepEqual(state.rows, [{ status: 'pending', tx_hash: null }]);
+    assert.equal((await dbCtx.pool.query('SELECT id FROM payment_transactions')).rowCount, 0);
+    assert.equal((await guard.claim(payment)).allowed, false);
+    repo.upsertPaymentTransaction = save;
+    assert.equal(await guard.recordSettled(payment), true);
+    assert.equal((await dbCtx.pool.query('SELECT id FROM payment_transactions')).rowCount, 1);
+  });
+
   it('bloque les doubles traitements concurrents et les replays de nonce en base', async () => {
     const paymentsRepo = new PaymentsRepository(dbCtx.pool);
     const guard = new SettlementGuard({ paymentsRepo });
