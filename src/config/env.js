@@ -169,12 +169,15 @@ function loadConfig(rawEnv = process.env) {
 
   // Cohérence Stripe
   if (env.STRIPE_SECRET_KEY) {
-    if (isProduction && !env.STRIPE_SECRET_KEY.startsWith('sk_live_') && !env.STRIPE_SECRET_KEY.startsWith('rk_live_')) {
-      if (!env.ALLOW_TESTNET_IN_PRODUCTION) {
-        throw new Error(
-          'Sécurité : une clé Stripe test ne doit pas être utilisée en NODE_ENV=production sans ALLOW_TESTNET_IN_PRODUCTION=true.'
-        );
-      }
+    const stripeLive = /^(sk|rk)_live_.+$/.test(env.STRIPE_SECRET_KEY);
+    const stripeTest = /^(sk|rk)_test_.+$/.test(env.STRIPE_SECRET_KEY);
+    if (!stripeLive && !stripeTest) throw new Error('Format STRIPE_SECRET_KEY invalide.');
+    const liveDeployment = isProduction && !networkConfig.isTestnet && !env.ALLOW_TESTNET_IN_PRODUCTION;
+    if (stripeLive && !liveDeployment) {
+      throw new Error('Clé Stripe live interdite hors production Base Mainnet.');
+    }
+    if (stripeTest && isProduction && !networkConfig.isTestnet) {
+      throw new Error('Une clé Stripe test est interdite sur Base Mainnet en production.');
     }
     if (!env.STRIPE_WEBHOOK_SECRET && !isTest) {
       throw new Error('STRIPE_WEBHOOK_SECRET est obligatoire lorsque STRIPE_SECRET_KEY est défini.');
