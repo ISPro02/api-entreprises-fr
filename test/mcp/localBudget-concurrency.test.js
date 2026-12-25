@@ -45,3 +45,25 @@ test('persistent budget prevents overspending across concurrent processes and is
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('persistent budget fails closed on corrupt ledger and abandoned lock', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-budget-recovery-'));
+  const payer = '0x' + 'cd'.repeat(20);
+  const params = { payer, chainId: 84532, amount: 1n, limit: 3n };
+  const file = path.join(home, '.mcp-entreprises-fr', '84532-' + payer + '.spent');
+  try {
+    chargeLocalBudget(params, home);
+    fs.writeFileSync(file, 'invalid\n');
+    assert.throws(() => chargeLocalBudget(params, home), /Unreadable/);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'invalid\n');
+    fs.writeFileSync(file, '1\n');
+    fs.mkdirSync(file + '.lock');
+    assert.throws(() => chargeLocalBudget(params, home), /locked/);
+    assert.equal(fs.readFileSync(file, 'utf8'), '1\n');
+    fs.rmdirSync(file + '.lock');
+    chargeLocalBudget(params, home);
+    assert.equal(fs.readFileSync(file, 'utf8'), '2\n');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
