@@ -4,6 +4,7 @@ const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const request = require('supertest');
 const Stripe = require('stripe');
+const { loadConfig } = require('../../src/config/env');
 const { createApp } = require('../../src/app');
 const { UsersRepository } = require('../../src/database/repositories/usersRepo');
 const { CreditsRepository } = require('../../src/database/repositories/creditsRepo');
@@ -23,7 +24,7 @@ const TEST_PACKS = JSON.stringify([
 ]);
 
 function signStripeTestPayload(payloadObj) {
-  const payload = JSON.stringify(payloadObj);
+  const payload = JSON.stringify({ livemode: false, ...payloadObj });
   const header = Stripe.webhooks.generateTestHeaderString({
     payload,
     secret: TEST_WEBHOOK_SECRET,
@@ -350,4 +351,27 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
       }
     });
   }
+});
+
+describe('Payment mode isolation', () => {
+  const staging = {
+    NODE_ENV: 'production', NETWORK: 'base-sepolia', ALLOW_TESTNET_IN_PRODUCTION: 'true',
+    PUBLIC_BASE_URL: 'https://staging.example.invalid', API_KEY_PEPPER: TEST_PEPPER,
+    X402_PAY_TO: '0x1111111111111111111111111111111111111111',
+    STRIPE_WEBHOOK_SECRET: TEST_WEBHOOK_SECRET,
+  };
+
+  it('only accepts test credentials in Sepolia staging', () => {
+    for (const prefix of ['sk', 'rk']) {
+      const key = prefix + '_live_placeholder';
+      for (const NODE_ENV of ['production', 'development', 'test']) {
+        assert.throws(() => loadConfig({ ...staging, NODE_ENV, STRIPE_SECRET_KEY: key }),
+          /Stripe live interdite/);
+      }
+      const cfg = loadConfig({ ...staging, STRIPE_SECRET_KEY: prefix + '_test_placeholder' });
+      assert.equal(cfg.networkConfig.isTestnet, true);
+    }
+    assert.throws(() => loadConfig({ ...staging, STRIPE_SECRET_KEY: 'unknown' }),
+      /Format STRIPE_SECRET_KEY/);
+  });
 });
