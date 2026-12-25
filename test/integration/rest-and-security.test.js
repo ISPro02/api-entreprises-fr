@@ -114,6 +114,49 @@ describe('REST Integration & Security', () => {
     await request(appCtx.app).get('/api/company?q=552032534').set('X-API-Key', apiKey).expect(402);
   });
 
+  it('limits concurrent tool calls per account and releases capacity', async () => {
+    let release;
+    let markFull;
+    const pending = new Promise(resolve => { release = resolve; });
+    const full = new Promise(resolve => { markFull = resolve; });
+    let started = 0;
+    upstreamBehavior = async () => {
+      if (++started === 4) markFull();
+      await pending;
+      return makeJsonResponse({ results: [DANONE_RECORD], total_results: 1 });
+    };
+    const call = (i) => rpc('tools/call', {
+      name: 'search_french_companies', arguments: { query: 'Company' + i },
+    }).timeout(8000);
+    const burst = Promise.all([1, 2, 3, 4].map(i => call(i).expect(200)));
+    let timeout;
+    try {
+      await Promise.race([full, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('Missing parallel requests')), 4000);
+      })]);
+      await call(5).expect(429);
+      assert.equal(started, 4);
+    } finally {
+      clearTimeout(timeout);
+      release();
+      await burst;
+    }
+    await call(6).expect(200);
+    assert.equal(started, 5);
+  });
+
+  it('compensates a failed MCP lookup and redacts upstream errors', async () => {
+    await grantOne();
+    upstreamBehavior = async () => new Response('private-upstream-detail', { status: 503 });
+    const attempt = await rpc('tools/call', {
+      name: 'verify_french_company', arguments: { query: '552032534' },
+    }).expect(200);
+    assert.equal(attempt.body.result.isError, true);
+    assert.ok(!JSON.stringify(attempt.body).includes('private-upstream-detail'));
+    assert.equal(await creditsRepo.computeLedgerBalance(accountId), 1);
+    assert.equal((await creditsRepo.getBalance(accountId)).balance, 1);
+  });
+
   afterEach(async () => {
     await dbCtx.close();
   });
