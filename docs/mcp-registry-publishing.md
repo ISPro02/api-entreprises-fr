@@ -11,6 +11,12 @@ Follow the [official publishing quickstart](https://github.com/modelcontextproto
 5. Check migrations, restore, Stripe sandbox payment/refund and signed webhook delivery. For the release candidate on the refonte branch include `[sepolia]` in the commit message. Inspect the settlement step itself. A skipped step is insufficient. The probe consumes one test faucet claim and checks the test USDC transfer receipt independently of the REST endpoint.
 6. Run a staging load test with test accounts, inspect errors, account isolation and latency from US and EU clients. Check privacy and international data transfer requirements, dependency results, security findings, main drift and deployment triggers before merging. Record evidence against the exact SHA. Never activate live payment settings as part of this check.
 
+## Local automatic payments
+
+Only the opt-in stdio signer can sign. Its cumulative USDC cap persists across restarts in `~/.mcp-entreprises-fr/<chainId>-<payer>.spent` in atomic units. Every local client for the same payer must share one persistent private home on a local disk. Do not copy the same wallet to other machines or ephemeral containers. Keep this directory private and backed up. A fresh home or deletion loses the counter. Increasing the configured cap raises the lifetime allowance. A failed network response still counts.
+
+If a lock remains, stop all local signers and reconcile the wallet transactions, outstanding authorizations and any pending counter file before recovering the lock. Never reset a budget on an ambiguous payment. Remote API credit balances remain in PostgreSQL.
+
 ## Validate metadata
 
 CI generates a temporary manifest under a reserved invalid domain, checks the publisher download digest and runs `mcp-publisher validate`. It never logs in or publishes.
