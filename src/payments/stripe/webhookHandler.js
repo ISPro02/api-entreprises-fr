@@ -111,6 +111,27 @@ class StripeWebhookHandler {
       throw new Error('Session Stripe payée incohérente : identifiant ou montant invalide.');
     }
 
+    // The local Checkout order is the source of truth, even after catalog changes.
+    const { rows } = await client.query(
+      `SELECT * FROM payment_transactions
+       WHERE provider = 'stripe' AND external_id = $1 AND type = 'purchase' FOR UPDATE`,
+      [session.id]
+    );
+    const order = rows[0];
+    if (!order) throw new Error('Stripe Checkout order missing. Retry after order persistence.');
+    const quantity = Number(session.metadata?.quantity ?? 1);
+    if (order.account_id !== accountId ||
+        (session.client_reference_id && session.client_reference_id !== order.account_id) ||
+        order.metadata?.pack_id !== packId || !packId ||
+        !Number.isSafeInteger(quantity) || quantity <= 0 ||
+        Number(order.metadata?.quantity) !== quantity ||
+        Number(order.credits_delta) !== creditsCount ||
+        Number(order.amount_minor) !== session.amount_total ||
+        order.currency !== String(session.currency || '').toUpperCase() ||
+        (order.metadata?.payment_intent_id && order.metadata.payment_intent_id !== paymentIntentId)) {
+      throw new Error('Stripe Checkout reconciliation failed.');
+    }
+
     const tx = await this.paymentsRepo.upsertPaymentTransaction(client, {
       accountId,
       provider: 'stripe',
@@ -234,7 +255,8 @@ class StripeWebhookHandler {
     const orig = origRes.rows[0];
     const purchasedCredits = Number(orig.credits_delta || 0);
     if (!Number.isSafeInteger(amountRefunded) || !Number.isSafeInteger(amountTotal) ||
-        amountRefunded > amountTotal || amountTotal !== Number(orig.amount_minor)) {
+        amountRefunded > amountTotal || amountTotal !== Number(orig.amount_minor) ||
+        String(charge.currency || '').toUpperCase() !== orig.currency) {
       throw new Error('Montant de remboursement incohérent.');
     }
     const previous = Number(orig.metadata?.refunded_amount_minor || 0);

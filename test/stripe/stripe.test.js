@@ -59,7 +59,7 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
           create: async (params) => ({
             id: 'cs_test_session_123',
             url: 'https://checkout.stripe.com/c/pay/cs_test_session_123',
-            amount_total: 900,
+            amount_total: 900 * params.line_items[0].quantity,
             currency: 'eur',
             customer: 'cus_test_123',
             metadata: params.metadata,
@@ -87,12 +87,40 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
     });
   });
 
+  async function openOrder() {
+    await request(appCtx.app).post('/api/stripe/checkout')
+      .set('X-API-Key', apiKey).send({ packId: 'starter' }).expect(201);
+  }
+
+  it('matches each signed payment against its persisted Checkout order before crediting', async () => {
+    await openOrder();
+    const meta = { account_id: accountId, credits: '50', pack_id: 'starter' };
+    const changes = [
+      { amount_total: 899 }, { currency: 'usd' }, { id: 'cs_test_unknown' },
+      { client_reference_id: 'other' }, { metadata: { ...meta, credits: '51' } },
+      { metadata: { ...meta, quantity: '2' } }, { metadata: { ...meta, pack_id: 'other' } },
+    ];
+    for (const [i, change] of changes.entries()) {
+      const signed = signStripeTestPayload({ id: 'evt_mismatch_' + i,
+        type: 'checkout.session.completed', data: { object: {
+          id: 'cs_test_session_123', payment_status: 'paid', payment_intent: 'pi_order',
+          amount_total: 900, currency: 'eur', metadata: meta, ...change,
+        } } });
+      await request(appCtx.app).post('/api/stripe/webhook')
+        .set('Content-Type', 'application/json').set('Stripe-Signature', signed.header)
+        .send(signed.payload).expect(500);
+    }
+    assert.equal((await creditsRepo.listLedger(accountId)).length, 0);
+    assert.equal((await creditsRepo.getBalance(accountId)).balance, 0);
+  });
+
   it('rejects signed live or ambiguous events before a test account can be credited', async () => {
+    await openOrder();
     const deliver = (livemode, status) => {
       const signed = signStripeTestPayload({
         id: 'evt_isolation', type: 'checkout.session.completed', livemode,
         data: { object: {
-          id: 'cs_test_isolation', payment_status: 'paid', payment_intent: 'pi_isolation',
+          id: 'cs_test_session_123', payment_status: 'paid', payment_intent: 'pi_isolation',
           amount_total: 900, currency: 'eur',
           metadata: { account_id: accountId, credits: '50', pack_id: 'starter' },
         } },
@@ -158,6 +186,7 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
   });
 
   it('crédite uniquement si payment_status === paid et reste strictement idempotent', async () => {
+    await openOrder();
     const unpaidEvent = {
       id: 'evt_unpaid_1',
       type: 'checkout.session.completed',
@@ -183,7 +212,7 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
       type: 'checkout.session.completed',
       data: {
         object: {
-          id: 'cs_test_paid_1',
+          id: 'cs_test_session_123',
           payment_status: 'paid',
           payment_intent: 'pi_test_1',
           amount_total: 900,
@@ -215,16 +244,17 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
   });
 
   it('gère les échecs de paiement, les remboursements et les litiges', async () => {
+    await openOrder();
     // 1. Achat réussi de 50 crédits
     const paid = signStripeTestPayload({
       id: 'evt_paid_for_refund',
       type: 'checkout.session.completed',
       data: {
         object: {
-          id: 'cs_test_ref_1',
+          id: 'cs_test_session_123',
           payment_status: 'paid',
           payment_intent: 'pi_ref_1',
-          amount_total: 1000,
+          amount_total: 900,
           currency: 'eur',
           metadata: { account_id: accountId, credits: '50', pack_id: 'starter' },
         },
@@ -237,7 +267,7 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
       .send(paid.payload);
     assert.equal((await creditsRepo.getBalance(accountId)).balance, 50);
 
-    // 2. Remboursement partiel de 50% (500/1000) -> reprend 25 crédits
+    // 2. Remboursement partiel de 50% (450/900) -> reprend 25 crédits
     const refund = signStripeTestPayload({
       id: 'evt_refund_1',
       type: 'charge.refunded',
@@ -245,8 +275,8 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
         object: {
           id: 'ch_test_1',
           payment_intent: 'pi_ref_1',
-          amount: 1000,
-          amount_refunded: 500,
+          amount: 900,
+          amount_refunded: 450,
           currency: 'eur',
         },
       },
@@ -261,9 +291,9 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
     assert.equal(await creditsRepo.computeLedgerBalance(accountId), 25);
 
     // Remboursement cumulatif, puis événement ancien reçu hors ordre.
-    for (const [id, amount] of [['evt_full', 1000], ['evt_old', 500], ['evt_full_again', 1000]]) {
+    for (const [id, amount] of [['evt_full', 900], ['evt_old', 450], ['evt_full_again', 900]]) {
       const signed = signStripeTestPayload({ id, type: 'charge.refunded', data: { object: {
-        id: 'ch_test_1', payment_intent: 'pi_ref_1', amount: 1000, amount_refunded: amount, currency: 'eur',
+        id: 'ch_test_1', payment_intent: 'pi_ref_1', amount: 900, amount_refunded: amount, currency: 'eur',
       } } });
       const result = await request(appCtx.app).post('/api/stripe/webhook')
         .set('Content-Type', 'application/json').set('Stripe-Signature', signed.header).send(signed.payload);
@@ -302,6 +332,7 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
   });
 
   it('preserves ledger integrity when spent credits are disputed and later refunded', async () => {
+    await openOrder();
     const deliver = async (id, type, object) => {
       const signed = signStripeTestPayload({ id, type, data: { object } });
       const response = await request(appCtx.app).post('/api/stripe/webhook')
@@ -310,7 +341,7 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
       assert.equal(response.status, 200);
     };
     await deliver('evt_spent_purchase', 'checkout.session.completed', {
-      id: 'cs_test_spent', payment_status: 'paid', payment_intent: 'pi_spent',
+      id: 'cs_test_session_123', payment_status: 'paid', payment_intent: 'pi_spent',
       amount_total: 900, currency: 'eur',
       metadata: { account_id: accountId, credits: '50', pack_id: 'starter' },
     });
@@ -342,6 +373,7 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
     ['won', 50, 0, 0, 0],
   ]) {
     it('reconciles ' + status + ' dispute with spent/refunds ' + [spent, before, during], async () => {
+    await openOrder();
       const deliver = async (id, type, object) => {
         const signed = signStripeTestPayload({ id, type, data: { object } });
         await request(appCtx.app).post('/api/stripe/webhook')
@@ -350,7 +382,7 @@ describe('Stripe Checkout & Webhooks (signatures HMAC simulées)', () => {
       };
       const payment = { payment_intent: 'pi_close', currency: 'eur' };
       await deliver('evt_buy', 'checkout.session.completed', {
-        ...payment, id: 'cs_test_close', payment_status: 'paid', amount_total: 900,
+        ...payment, id: 'cs_test_session_123', payment_status: 'paid', amount_total: 900,
         metadata: { account_id: accountId, credits: '50', pack_id: 'starter' },
       });
       if (spent) await creditsRepo.debitCredits({ accountId, amount: spent, requestId: 'used' });

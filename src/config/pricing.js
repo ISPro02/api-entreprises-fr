@@ -36,8 +36,8 @@ function parseStripeCreditPacks(rawJson) {
   let parsed;
   try {
     parsed = JSON.parse(rawJson);
-  } catch (err) {
-    throw new Error(`STRIPE_CREDIT_PACKS_JSON invalide (JSON malformé) : ${err.message}`, { cause: err });
+  } catch {
+    throw new Error('STRIPE_CREDIT_PACKS_JSON invalide (JSON malformé).');
   }
 
   const packs = z.array(stripePackSchema).parse(parsed);
@@ -81,7 +81,7 @@ function buildPricingCatalog(config) {
     stripe: {
       enabled: Boolean(config.STRIPE_SECRET_KEY) && stripePacks.length > 0,
       mode: config.STRIPE_SECRET_KEY
-        ? config.STRIPE_SECRET_KEY.startsWith('sk_live_')
+        ? /^(sk|rk)_live_/.test(config.STRIPE_SECRET_KEY)
           ? 'live'
           : 'test'
         : 'disabled',
