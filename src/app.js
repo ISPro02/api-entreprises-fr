@@ -142,6 +142,13 @@ function createApp(overrides = {}) {
 
   const authMiddlewares = createAuthMiddlewares(usersRepo);
 
+  if ((overrides.env || process.env).MCP_HTTP_ENABLED === 'true') {
+    const { createRemoteRouter } = require('./mcp/http');
+    app.use('/mcp', createRemoteRouter({
+      config, authMiddlewares, rateLimiters, companiesService, creditsRepo, logger,
+    }));
+  }
+
   const controllers = {
     health: createHealthControllers({ config, pool }),
     meta: createMetaControllers({ config, pricingCatalog }),
