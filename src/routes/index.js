@@ -41,6 +41,15 @@ function createRoutes({
   //   5. Contrôleur métier (débit crédits atomique si `req.auth`, cache LRU, appel API gouv)
   router.get(
     '/api/company',
+    (req, res, next) => {
+      // Only dispatch the exact method and resource covered by the payment policy.
+      if (req.method !== 'GET') return res.set('Allow', 'GET').sendStatus(405);
+      if (req.path !== '/api/company') return res.sendStatus(404);
+      const hasKey = req.get('authorization') !== undefined || req.get('x-api-key') !== undefined;
+      const hasPayment = req.get('payment-signature') !== undefined || req.get('x-payment') !== undefined;
+      if (hasKey && hasPayment) return res.sendStatus(400);
+      next();
+    },
     authMiddlewares.optionalApiKeyAuth,
     rateLimiters.companyLimiter,
     validateRequest('query', companyQuerySchema),

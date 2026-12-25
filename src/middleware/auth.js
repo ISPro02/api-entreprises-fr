@@ -9,6 +9,12 @@ const { UnauthorizedError, ForbiddenError } = require('../utils/errors');
  */
 function extractApiKey(req) {
   const xApiKey = req.get('x-api-key');
+  const bearer = req.get('authorization');
+  if ((xApiKey !== undefined && bearer !== undefined) ||
+      (req.headersDistinct?.authorization?.length || 0) > 1 ||
+      (req.headersDistinct?.['x-api-key']?.length || 0) > 1) {
+    throw new UnauthorizedError('Une seule clé API est autorisée.');
+  }
   if (typeof xApiKey === 'string' && xApiKey.trim()) {
     return xApiKey.trim();
   }
@@ -21,6 +27,9 @@ function extractApiKey(req) {
     }
   }
 
+  if (xApiKey !== undefined || bearer !== undefined) {
+    throw new UnauthorizedError('Format de clé API invalide.');
+  }
   return null;
 }
 

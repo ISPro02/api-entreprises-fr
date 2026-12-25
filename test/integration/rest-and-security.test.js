@@ -186,6 +186,41 @@ describe('REST Integration & Security', () => {
     });
   }
 
+  it('only charges canonical GET requests with a single payment method', async () => {
+    await grantOne();
+    const url = '/api/company?q=552032534';
+    let calls = 0;
+    upstreamBehavior = async () => {
+      calls++;
+      return makeJsonResponse({ results: [DANONE_RECORD], total_results: 1 });
+    };
+    await request(appCtx.app).head(url).set('X-API-Key', apiKey).expect(405);
+    for (const route of ['/api/company/', '/API/COMPANY']) {
+      await request(appCtx.app).get(route + '?q=552032534').set('X-API-Key', apiKey).expect(404);
+    }
+    await request(appCtx.app).get(url).set('X-API-Key', apiKey)
+      .set('Authorization', 'Bearer another').expect(401);
+    await request(appCtx.app).get(url).set('Authorization', 'invalid').expect(401);
+    await request(appCtx.app).get(url).set('X-API-Key', apiKey)
+      .set('Payment-Signature', 'test').expect(400);
+    assert.equal(calls, 0);
+    assert.equal(await creditsRepo.computeLedgerBalance(accountId), 1);
+    await request(appCtx.app).get(url).set('Authorization', 'Bearer ' + apiKey).expect(200);
+    assert.equal(await creditsRepo.computeLedgerBalance(accountId), 0);
+  });
+
+  it('applies revocation and expiry to both REST and MCP on the next request', async () => {
+    await grantOne();
+    for (const status of ['revoked', 'active']) {
+      await dbCtx.pool.query(
+        'UPDATE api_keys SET status = $1, expires_at = $2 WHERE account_id = $3',
+        [status, status === 'active' ? new Date(0) : null, accountId]);
+      await request(appCtx.app).get('/api/company?q=552032534').set('X-API-Key', apiKey).expect(401);
+      await rpc('tools/list', {}).expect(401);
+    }
+    assert.equal(await creditsRepo.computeLedgerBalance(accountId), 1);
+  });
+
   afterEach(async () => {
     await dbCtx.close();
   });
