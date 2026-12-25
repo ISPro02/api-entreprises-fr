@@ -17,6 +17,7 @@ const {
 } = require('../utils/validators');
 const { fetchWithTimeout, readJsonWithLimit, readBodyWithLimit } = require('../utils/http');
 const { chargeLocalBudget } = require('./localBudget');
+const { businessMode, resolveFiles } = require('../config/business');
 const { PaymentPolicyError } = require('../utils/errors');
 
 /**
@@ -26,6 +27,11 @@ const { PaymentPolicyError } = require('../utils/errors');
  * @param {NodeJS.ProcessEnv} [env=process.env]
  */
 function loadMcpConfig(env = process.env) {
+  const isBusiness = businessMode(env);
+  if (isBusiness) {
+    env = resolveFiles(env, ['API_KEY']);
+    if (!env.API_KEY?.trim()) throw new Error('Business requires API_KEY or API_KEY_FILE.');
+  }
   const allowHttpLocalhost = env.MCP_ALLOW_HTTP_LOCALHOST === 'true';
   const apiBaseUrl = (env.API_BASE_URL || '').trim().replace(/\/+$/, '');
 
@@ -82,6 +88,7 @@ function loadMcpConfig(env = process.env) {
   }
 
   return {
+    isBusiness,
     apiBaseUrl,
     allowedHost,
     networkConfig,
@@ -216,12 +223,13 @@ function createMcpServerInstance(options = {}) {
     name: 'mcp-entreprises-fr',
     version: '2.0.0',
     description:
+      mcpConfig.isBusiness ? 'French company directory for authenticated Business users.' :
       'Serveur MCP sécurisé pour consulter les données publiques officielles des entreprises françaises (crédits API ou x402 sur Base).',
   });
 
   // Annotations honnêtes : un outil déclenchant un débit USDC automatique n'est
   // NI read-only NI idempotent financièrement.
-  const verifyAnnotations = mcpConfig.autoPayEnabled || mcpConfig.apiKey || mcpConfig.manualPaymentHeader
+  const verifyAnnotations = !mcpConfig.isBusiness && (mcpConfig.autoPayEnabled || mcpConfig.apiKey || mcpConfig.manualPaymentHeader)
     ? {
         readOnlyHint: false,
         destructiveHint: false,
@@ -252,6 +260,7 @@ function createMcpServerInstance(options = {}) {
         timeoutMs: mcpConfig.timeoutMs,
         fetchImpl,
         headers: {
+          ...(mcpConfig.isBusiness ? { 'X-API-Key': mcpConfig.apiKey } : {}),
           Accept: 'application/json',
           'User-Agent': 'mcp-entreprises-fr/2.0.0',
         },
@@ -307,6 +316,9 @@ function createMcpServerInstance(options = {}) {
       let autoPaymentError = null;
       let reservation = null;
 
+      if (mcpConfig.isBusiness && response.status === 402) {
+        return { isError: true, content: [{ type: 'text', text: 'Unexpected billing response. Check API_BASE_URL.' }] };
+      }
       // 2. Si HTTP 402 : lire le challenge UNE SEULE fois
       if (response.status === 402) {
         challenge = await parse402Challenge(response);
@@ -413,7 +425,7 @@ function createMcpServerInstance(options = {}) {
 
       // 5. Succès : retour des données + reçu de paiement éventuel
       const data = await readJsonWithLimit(response, LIMITS.MAX_UPSTREAM_RESPONSE_BYTES);
-      const receipt = parsePaymentReceipt(response);
+      const receipt = mcpConfig.isBusiness ? null : parsePaymentReceipt(response);
       const result = receipt ? { ...data, payment_receipt: receipt } : data;
 
       return {
@@ -430,6 +442,7 @@ function createMcpServerInstance(options = {}) {
 
   server.tool(
     'search_french_companies',
+    mcpConfig.isBusiness ? 'Search French companies by name, SIREN or SIRET.' :
     "Aperçu GRATUIT pour rechercher des entreprises françaises par nom, SIREN ou SIRET et identifier le bon numéro SIREN avant d'effectuer une consultation complète payante.",
     verifyFrenchCompanyInputSchema,
     searchPreviewAnnotations,
@@ -438,6 +451,7 @@ function createMcpServerInstance(options = {}) {
 
   server.tool(
     'verify_french_company',
+    mcpConfig.isBusiness ? 'Read public French company details. This is not a legal certification.' :
     "Consulte les données publiques officielles d'une entreprise française (SIREN, SIRET du siège, statut Actif/Fermé/Inconnu, activité, adresse, dirigeants, TVA théorique). Accès via clé API (crédits Stripe) ou micro-paiement x402 (USDC natif sur Base). Ce service ne constitue pas une certification juridique.",
     verifyFrenchCompanyInputSchema,
     verifyAnnotations,

@@ -33,56 +33,7 @@ const { createStripeControllers } = require('./controllers/stripeController');
 const { createAccountControllers } = require('./controllers/accountController');
 const { createRoutes } = require('./routes');
 
-/**
- * Factory Express injectable et testable (aucun appel `listen` ici).
- *
- * @param {object} [overrides]
- * @returns {{ app: import('express').Express, config: object, logger: import('pino').Logger, pool: import('pg').Pool|null, close: () => Promise<void> }}
- */
-function createApp(overrides = {}) {
-  const config = overrides.config || loadConfig(overrides.env || process.env);
-  const logger = overrides.logger || createLogger({ level: config.LOG_LEVEL });
-  const pricingCatalog = overrides.pricingCatalog || buildPricingCatalog(config);
-
-  // Base PostgreSQL (pool injecté en tests, créé via DATABASE_URL sinon)
-  const pool =
-    overrides.pool !== undefined
-      ? overrides.pool
-      : config.DATABASE_URL
-        ? createPool(config, logger)
-        : null;
-
-  if (config.isProduction && !pool) {
-    throw new Error('DATABASE_URL obligatoire pour la persistance des paiements en production.');
-  }
-
-  const usersRepo =
-    overrides.usersRepo ||
-    (pool && config.API_KEY_PEPPER ? new UsersRepository(pool, config.API_KEY_PEPPER) : null);
-  const creditsRepo = overrides.creditsRepo || (pool ? new CreditsRepository(pool) : null);
-  const paymentsRepo = overrides.paymentsRepo || (pool ? new PaymentsRepository(pool) : null);
-  const usageRepo = overrides.usageRepo || (pool ? new UsageRepository(pool) : null);
-
-  // Provider & services métier
-  const inseeProvider =
-    overrides.inseeProvider ||
-    new InseeProvider({
-      baseUrl: config.GOV_API_BASE_URL,
-      timeoutMs: config.GOV_API_TIMEOUT_MS,
-      fetchImpl: overrides.fetchImpl,
-    });
-
-  const companiesService =
-    overrides.companiesService ||
-    new CompaniesService({
-      inseeProvider,
-      cacheOptions: {
-        ttlMs: config.COMPANY_CACHE_TTL_MS,
-        negativeTtlMs: config.COMPANY_CACHE_NEGATIVE_TTL_MS,
-        maxItems: config.COMPANY_CACHE_MAX_ITEMS,
-      },
-    });
-
+function createCloudServices({ config, overrides, pool, usersRepo, creditsRepo, paymentsRepo, usageRepo, pricingCatalog, logger }) {
   const accountService =
     overrides.accountService ||
     (creditsRepo && paymentsRepo ? new AccountService({ creditsRepo, paymentsRepo }) : null);
@@ -126,6 +77,65 @@ function createApp(overrides = {}) {
       logger,
     });
 
+  return { accountService, stripeService, x402CompanyMiddleware };
+}
+
+/**
+ * Factory Express injectable et testable (aucun appel `listen` ici).
+ *
+ * @param {object} [overrides]
+ * @returns {{ app: import('express').Express, config: object, logger: import('pino').Logger, pool: import('pg').Pool|null, close: () => Promise<void> }}
+ */
+function createApp(overrides = {}) {
+  const config = overrides.config || loadConfig(overrides.env || process.env);
+  const logger = overrides.logger || createLogger({ level: config.LOG_LEVEL });
+  const pricingCatalog = config.isBusiness ? null : overrides.pricingCatalog || buildPricingCatalog(config);
+
+  // Base PostgreSQL (pool injecté en tests, créé via DATABASE_URL sinon)
+  const pool =
+    overrides.pool !== undefined
+      ? overrides.pool
+      : config.DATABASE_URL || config.BUSINESS_DB_PASSWORD_FILE
+        ? createPool(config, logger)
+        : null;
+
+  if (config.isBusiness && !pool) throw new Error('Business requires PostgreSQL.');
+  if (config.isProduction && !pool) {
+    throw new Error('DATABASE_URL obligatoire pour la persistance des paiements en production.');
+  }
+
+  const usersRepo =
+    overrides.usersRepo ||
+    (pool && config.API_KEY_PEPPER ? new UsersRepository(pool, config.API_KEY_PEPPER) : null);
+  const creditsRepo = config.isBusiness ? null : overrides.creditsRepo || (pool ? new CreditsRepository(pool) : null);
+  const paymentsRepo = config.isBusiness ? null : overrides.paymentsRepo || (pool ? new PaymentsRepository(pool) : null);
+  const usageRepo = overrides.usageRepo || (pool ? new UsageRepository(pool) : null);
+
+  // Provider & services métier
+  const inseeProvider =
+    overrides.inseeProvider ||
+    new InseeProvider({
+      baseUrl: config.GOV_API_BASE_URL,
+      timeoutMs: config.GOV_API_TIMEOUT_MS,
+      fetchImpl: overrides.fetchImpl,
+      requestsPerSecond: config.isBusiness ? 7 : 0,
+    });
+
+  const companiesService =
+    overrides.companiesService ||
+    new CompaniesService({
+      inseeProvider,
+      cacheOptions: {
+        ttlMs: config.COMPANY_CACHE_TTL_MS,
+        negativeTtlMs: config.COMPANY_CACHE_NEGATIVE_TTL_MS,
+        maxItems: config.COMPANY_CACHE_MAX_ITEMS,
+      },
+    });
+
+  const { accountService, stripeService, x402CompanyMiddleware } = config.isBusiness
+    ? {}
+    : createCloudServices({ config, overrides, pool, usersRepo, creditsRepo, paymentsRepo, usageRepo, pricingCatalog, logger });
+
   // Application Express
   const app = express();
   app.disable('x-powered-by');
@@ -162,8 +172,8 @@ function createApp(overrides = {}) {
       creditsRepo,
       usageRepo,
     }),
-    stripe: createStripeControllers({ stripeService }),
-    account: createAccountControllers({ accountService }),
+    stripe: config.isBusiness ? null : createStripeControllers({ stripeService }),
+    account: config.isBusiness ? null : createAccountControllers({ accountService }),
   };
 
   app.use(

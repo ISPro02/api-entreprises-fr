@@ -22,6 +22,9 @@ class InseeProvider {
   constructor(options = {}) {
     this.baseUrl = (options.baseUrl || FRENCH_GOV_API_BASE_URL).replace(/\/+$/, '');
     this.timeoutMs = options.timeoutMs || LIMITS.DEFAULT_UPSTREAM_TIMEOUT_MS;
+    this.requestsPerSecond = options.requestsPerSecond || 0;
+    this.recentRequests = [];
+    this.now = options.now || (() => performance.now());
     this.fetchImpl = options.fetchImpl || globalThis.fetch;
   }
 
@@ -36,6 +39,17 @@ class InseeProvider {
   async search(query, options = {}) {
     const perPage = Math.min(Math.max(Number(options.perPage || 5), 1), 25);
     const url = `${this.baseUrl}/search?q=${encodeURIComponent(query)}&per_page=${perPage}`;
+
+    if (this.requestsPerSecond) {
+      const now = this.now();
+      this.recentRequests = this.recentRequests.filter((at) => now - at < 1000);
+      if (this.recentRequests.length >= this.requestsPerSecond) {
+        throw new UpstreamError('Company source busy. Retry later.', {
+          statusCode: 503, code: 'UPSTREAM_RATE_LIMITED', details: { retryAfter: '1' },
+        });
+      }
+      this.recentRequests.push(now);
+    }
 
     const response = await fetchWithTimeout(url, {
       method: 'GET',

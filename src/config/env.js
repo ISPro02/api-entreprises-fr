@@ -5,7 +5,11 @@ const { NETWORK_BY_ID, CDP_FACILITATOR_BASE_URL, LIMITS } = require('./constants
 const { isValidEvmAddress, isSafeHttpUrl, decimalToAtomicUnits } = require('../utils/validators');
 const { parseStripeCreditPacks } = require('./pricing');
 
+const { businessMode, resolveFiles } = require('./business');
+
 const envSchema = z.object({
+  API_EDITION: z.enum(['cloud', 'business']).default('cloud'),
+  BUSINESS_DB_PASSWORD_FILE: z.string().trim().min(1).optional(),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   LOG_LEVEL: z
@@ -97,7 +101,8 @@ const envSchema = z.object({
  * @returns {object}
  */
 function loadConfig(rawEnv = process.env) {
-  const parsed = envSchema.safeParse(rawEnv);
+  const isBusiness = businessMode(rawEnv);
+  const parsed = envSchema.safeParse(resolveFiles(rawEnv, ['API_KEY_PEPPER', 'DATABASE_URL']));
   if (!parsed.success) {
     const details = parsed.error.issues
       .map((i) => `  - ${i.path.join('.') || 'env'}: ${i.message}`)
@@ -115,14 +120,14 @@ function loadConfig(rawEnv = process.env) {
   }
 
   // Interdit l'usage accidentel du testnet en production
-  if (isProduction && networkConfig.isTestnet && !env.ALLOW_TESTNET_IN_PRODUCTION) {
+  if (!isBusiness && isProduction && networkConfig.isTestnet && !env.ALLOW_TESTNET_IN_PRODUCTION) {
     throw new Error(
       "Sécurité : NETWORK=base-sepolia est interdit lorsque NODE_ENV=production (utilisez 'base', ou définissez explicitement ALLOW_TESTNET_IN_PRODUCTION=true)."
     );
   }
 
   // Interdit tout facilitateur de test (x402.org) en production
-  if (isProduction && !networkConfig.isTestnet) {
+  if (!isBusiness && isProduction && !networkConfig.isTestnet) {
     const loweredUrl = env.CDP_FACILITATOR_URL.toLowerCase();
     if (loweredUrl.includes('x402.org/facilitator')) {
       throw new Error(
@@ -146,14 +151,14 @@ function loadConfig(rawEnv = process.env) {
       'X402_PAY_TO / WALLET_ADDRESS doit être une adresse EVM valide (format 0x + 40 caractères hex).'
     );
   }
-  if (isProduction && (!payTo || /^0x0{40}$/i.test(payTo))) {
+  if (!isBusiness && isProduction && (!payTo || /^0x0{40}$/i.test(payTo))) {
     throw new Error(
       'Configuration manquante en production : X402_PAY_TO (ou WALLET_ADDRESS) est obligatoire.'
     );
   }
 
   // Identifiants CDP obligatoires en production mainnet
-  if (isProduction && !networkConfig.isTestnet) {
+  if (!isBusiness && isProduction && !networkConfig.isTestnet) {
     if (!env.CDP_API_KEY_ID || !env.CDP_API_KEY_SECRET) {
       throw new Error(
         'Configuration manquante en production : CDP_API_KEY_ID et CDP_API_KEY_SECRET sont obligatoires pour le facilitateur Coinbase CDP sur Base Mainnet.'
@@ -162,13 +167,13 @@ function loadConfig(rawEnv = process.env) {
   }
 
   // URL publique canonique (évite Host Header Injection)
-  const publicBaseUrl = env.PUBLIC_BASE_URL || (isProduction ? null : `http://127.0.0.1:${env.PORT}`);
-  if (isProduction && (!publicBaseUrl || !isSafeHttpUrl(publicBaseUrl, false))) {
+  const publicBaseUrl = env.PUBLIC_BASE_URL || (isProduction && !isBusiness ? null : `http://127.0.0.1:${env.PORT}`);
+  if (isProduction && (!publicBaseUrl || !isSafeHttpUrl(publicBaseUrl, isBusiness))) {
     throw new Error(
       'Configuration manquante en production : PUBLIC_BASE_URL doit être une URL HTTPS valide.'
     );
   }
-  if (publicBaseUrl && !isSafeHttpUrl(publicBaseUrl, !isProduction)) {
+  if (publicBaseUrl && !isSafeHttpUrl(publicBaseUrl, !isProduction || isBusiness)) {
     throw new Error('PUBLIC_BASE_URL doit être une URL HTTP(S) valide.');
   }
 
@@ -201,7 +206,7 @@ function loadConfig(rawEnv = process.env) {
   }
 
   // Validation poivre clés API
-  if (isProduction && (!env.API_KEY_PEPPER || env.API_KEY_PEPPER.length < 32)) {
+  if ((isProduction || isBusiness) && (!env.API_KEY_PEPPER || env.API_KEY_PEPPER.length < 32)) {
     throw new Error(
       'Configuration manquante en production : API_KEY_PEPPER doit contenir au moins 32 caractères.'
     );
@@ -224,6 +229,7 @@ function loadConfig(rawEnv = process.env) {
 
   return Object.freeze({
     ...env,
+    isBusiness,
     isProduction,
     isTest,
     networkConfig,

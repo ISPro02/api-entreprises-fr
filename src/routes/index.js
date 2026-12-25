@@ -22,6 +22,23 @@ function createRoutes({
   router.get('/', controllers.meta.root);
   router.get('/health', controllers.health.health);
   router.get('/ready', controllers.health.ready);
+  // Business has an explicit allowlist. New Cloud routes never become accessible by default.
+  if (config.isBusiness) {
+    const read = authMiddlewares.requireApiKeyAuth('company:read');
+    router.use((req, res, next) => {
+      res.set('Cache-Control', 'private, no-store');
+      if (req.get('payment-signature') !== undefined || req.get('x-payment') !== undefined) {
+        return res.sendStatus(400);
+      }
+      next();
+    });
+    router.get('/api/companies/search', read, rateLimiters.searchPreviewLimiter,
+      validateRequest('query', companySearchPreviewSchema), controllers.company.searchPreview);
+    router.get('/api/company', read, rateLimiters.companyLimiter,
+      validateRequest('query', companyQuerySchema), controllers.company.lookupCompany);
+    return router;
+  }
+
   router.get('/api/pricing', controllers.meta.pricing);
 
   // Aperçu gratuit pour désambiguïser une recherche et obtenir le SIREN exact

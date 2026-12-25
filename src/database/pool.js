@@ -1,6 +1,7 @@
 'use strict';
 
 const { Pool } = require('pg');
+const { readSecret } = require('../config/business');
 
 /**
  * Crée un pool de connexions PostgreSQL configuré pour la production managée.
@@ -12,7 +13,13 @@ const { Pool } = require('pg');
  * @param {import('pino').Logger} [logger]
  * @returns {Pool}
  */
-function createPool(config, logger) {
+function connectionOptions(config) {
+  if (config.isBusiness && config.BUSINESS_DB_PASSWORD_FILE) {
+    return {
+      host: '/var/run/postgresql', port: 5432, database: 'entreprises', user: 'business_reader',
+      password: readSecret(config.BUSINESS_DB_PASSWORD_FILE), ssl: false,
+    };
+  }
   if (!config.DATABASE_URL) {
     throw new Error('DATABASE_URL est requis pour initialiser le pool PostgreSQL.');
   }
@@ -38,13 +45,16 @@ function createPool(config, logger) {
     url.searchParams.delete('sslmode');
   }
 
+  return { connectionString: url.toString(), ssl: secure ? { rejectUnauthorized: true } : undefined };
+}
+
+function createPool(config, logger) {
   const pool = new Pool({
-    connectionString: url.toString(),
+    ...connectionOptions(config),
     max: config.DATABASE_POOL_MAX || 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 10_000,
-    ssl: secure ? { rejectUnauthorized: true } : undefined,
   });
 
   pool.on('error', (err) => {

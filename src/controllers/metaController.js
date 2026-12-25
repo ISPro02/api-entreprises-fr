@@ -7,6 +7,13 @@ const { DATA_SOURCE_NOTICE } = require('../config/constants');
  */
 function createMetaControllers({ config, pricingCatalog }) {
   function root(_req, res) {
+    if (config.isBusiness) {
+      return res.json({
+        name: 'API Entreprises France', version: '2.0.0', edition: 'business',
+        authentication: 'company:read', disclaimer: DATA_SOURCE_NOTICE,
+        endpoints: ['GET /api/companies/search', 'GET /api/company'],
+      });
+    }
     res.status(200).json({
       name: 'API Entreprises France',
       version: '2.0.0',

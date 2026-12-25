@@ -57,7 +57,7 @@ function createRemoteRouter({ config, authMiddlewares, rateLimiters, companiesSe
         return work;
       };
       const amount = config.CREDITS_PER_COMPANY_LOOKUP;
-      server.tool('search_french_companies', 'Free company search preview.',
+      server.tool('search_french_companies', 'Company search preview.',
         verifyFrenchCompanyInputSchema, { readOnlyHint: true, idempotentHint: true },
         track(async ({ query }) => {
           try {
@@ -66,16 +66,19 @@ function createRemoteRouter({ config, authMiddlewares, rateLimiters, companiesSe
             return failure('Search unavailable.');
           }
         }));
-      server.tool('verify_french_company', 'Full company lookup. Credits charged per call: ' + amount,
-        verifyFrenchCompanyInputSchema, { readOnlyHint: false, idempotentHint: false, destructiveHint: false },
+      server.tool('verify_french_company', config.isBusiness
+        ? 'Full company lookup.' : 'Full company lookup. Credits charged per call: ' + amount,
+        verifyFrenchCompanyInputSchema, { readOnlyHint: !!config.isBusiness, idempotentHint: !!config.isBusiness, destructiveHint: false },
         track(async ({ query }) => {
           const requestId = randomUUID();
           const operation = { accountId, requestId, amount };
           let charged = false;
           try {
-            const debit = await creditsRepo.debitCredits({ ...operation, description: 'MCP company lookup' });
-            if (!debit.applied) return failure('Credit debit declined.');
-            charged = true;
+            if (!config.isBusiness) {
+              const debit = await creditsRepo.debitCredits({ ...operation, description: 'MCP company lookup' });
+              if (!debit.applied) return failure('Credit debit declined.');
+              charged = true;
+            }
             return result((await companiesService.lookupCompany(query)).payload);
           } catch {
             if (charged) {

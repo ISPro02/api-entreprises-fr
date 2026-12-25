@@ -24,7 +24,7 @@ function createCompanyControllers({
       const { payload, cacheHit, queryType } = await companiesService.searchPreview(q, limit);
 
       res.setHeader('X-Cache', cacheHit ? 'HIT' : 'MISS');
-      res.setHeader('X-Payment-Method', 'free');
+      if (!config.isBusiness) res.setHeader('X-Payment-Method', 'free');
       res.status(200).json(payload);
 
       if (usageRepo) {
@@ -35,7 +35,7 @@ function createCompanyControllers({
             requestId: req.id,
             method: req.method,
             endpoint: '/api/companies/search',
-            paymentMethod: 'free',
+            paymentMethod: config.isBusiness ? 'none' : 'free',
             statusCode: 200,
             cacheHit,
             latencyMs: Date.now() - start,
@@ -52,7 +52,7 @@ function createCompanyControllers({
   async function lookupCompany(req, res, next) {
     const start = Date.now();
     const { q } = req.validated.query;
-    const isCreditAuth = Boolean(req.auth);
+    const isCreditAuth = !config.isBusiness && Boolean(req.auth);
     const creditCost = config.CREDITS_PER_COMPANY_LOOKUP;
     // Client correlation headers must never determine ledger identity.
     const operationId = randomUUID();
@@ -60,6 +60,9 @@ function createCompanyControllers({
     let remainingCredits = null;
 
     try {
+      if (config.isBusiness && !req.auth?.scopes?.includes('company:read')) {
+        throw new ForbiddenError('Permission company:read requise.');
+      }
       // Parcours Crédits (clé API authentifiée)
       if (isCreditAuth) {
         if (!req.auth.scopes?.includes('company:read')) {
@@ -92,7 +95,7 @@ function createCompanyControllers({
       const { payload, cacheHit, queryType } = await companiesService.lookupCompany(q);
 
       res.setHeader('X-Cache', cacheHit ? 'HIT' : 'MISS');
-      res.setHeader('X-Payment-Method', isCreditAuth ? 'credits' : 'x402');
+      if (!config.isBusiness) res.setHeader('X-Payment-Method', isCreditAuth ? 'credits' : 'x402');
       if (remainingCredits !== null) {
         res.setHeader('X-Credits-Remaining', String(remainingCredits));
       }
@@ -107,7 +110,7 @@ function createCompanyControllers({
             requestId: req.id,
             method: req.method,
             endpoint: '/api/company',
-            paymentMethod: isCreditAuth ? 'credits' : 'x402',
+            paymentMethod: config.isBusiness ? 'none' : isCreditAuth ? 'credits' : 'x402',
             statusCode: 200,
             cacheHit,
             latencyMs: Date.now() - start,

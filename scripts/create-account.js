@@ -35,6 +35,7 @@ async function main() {
       email,
       accountName,
       keyMode,
+      ...(config.isBusiness ? { scopes: ['company:read'] } : {}),
     });
 
     console.log('Compte créé avec succès :');

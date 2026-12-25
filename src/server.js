@@ -14,12 +14,15 @@ function startServer() {
       {
         port: config.PORT,
         nodeEnv: config.NODE_ENV,
+        edition: config.API_EDITION,
+        ...(config.isBusiness ? {} : {
         network: config.networkConfig.id,
         networkCaip2: config.networkConfig.caip2,
         priceUsdc: config.PRICE_USDC,
         x402Enabled: Boolean(config.X402_PAY_TO),
         stripeConfigured: Boolean(config.STRIPE_SECRET_KEY && config.STRIPE_WEBHOOK_SECRET),
-        postgresConfigured: Boolean(config.DATABASE_URL),
+        }),
+        postgresConfigured: Boolean(config.DATABASE_URL || config.BUSINESS_DB_PASSWORD_FILE),
       },
       'Serveur API Entreprises France démarré'
     );
