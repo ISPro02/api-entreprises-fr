@@ -27,3 +27,15 @@ test('interrupted budget write blocks further charges until manual reconciliatio
   assert.throws(() => chargeLocalBudget(charge, home), /budget exceeded/i);
   assert.equal(fs.readFileSync(file, 'utf8'), '9\n');
 });
+
+test('persistent budget isolates payer and chain while normalizing address case', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-budget-isolation-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const payer = '0x' + 'a'.repeat(40);
+  const charge = { payer, chainId: 84532, amount: 6n, limit: 10n };
+  chargeLocalBudget(charge, home);
+  assert.throws(() => chargeLocalBudget({ ...charge, payer: '0x' + 'A'.repeat(40) }, home), /budget exceeded/i);
+  chargeLocalBudget({ ...charge, chainId: 8453 }, home);
+  chargeLocalBudget({ ...charge, payer: '0x' + 'b'.repeat(40) }, home);
+  assert.throws(() => chargeLocalBudget(charge, home), /budget exceeded/i);
+});
