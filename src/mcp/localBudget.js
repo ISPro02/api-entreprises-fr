@@ -14,7 +14,7 @@ function syncDirectory(directory) {
 // Only the local stdio signer uses this store. All processes for a payer and
 // chain must share the same private home directory on a local filesystem.
 function chargeLocalBudget({ payer, chainId, amount, limit }, home = os.homedir()) {
-  if (!/^0x[0-9a-f]{40}$/i.test(payer) || !Number.isSafeInteger(chainId) ||
+  if (!/^0x[0-9a-f]{40}$/i.test(payer) || !Number.isSafeInteger(chainId) || chainId <= 0 ||
       typeof amount !== 'bigint' || typeof limit !== 'bigint' || amount <= 0n ||
       !path.isAbsolute(home)) throw new PaymentPolicyError('Invalid local budget parameters.');
   const dir = path.join(home, '.mcp-entreprises-fr');
