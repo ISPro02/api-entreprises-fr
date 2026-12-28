@@ -65,6 +65,14 @@ function loadMcpConfig(env = process.env) {
   const maxCumulativeAtomic = decimalToAtomicUnits(env.MCP_MAX_CUMULATIVE_USDC || '1.50', 6);
   const maxTimeoutSeconds = Number(env.MCP_MAX_TIMEOUT_SECONDS || LIMITS.MAX_X402_TIMEOUT_SECONDS);
   const timeoutMs = Number(env.MCP_TIMEOUT_MS || LIMITS.DEFAULT_MCP_TIMEOUT_MS);
+  for (const [name, value] of [
+    ['MCP_MAX_TIMEOUT_SECONDS', maxTimeoutSeconds],
+    ['MCP_TIMEOUT_MS', timeoutMs],
+  ]) {
+    if (!Number.isSafeInteger(value) || value <= 0 || value > 2147483647) {
+      throw new Error(`${name} must be a positive integer no greater than 2147483647.`);
+    }
+  }
 
   // Aucune signature automatique par défaut sans opt-in EXPLICITE
   const autoPayOptIn = env.MCP_ALLOW_AUTO_PAY === 'true';
