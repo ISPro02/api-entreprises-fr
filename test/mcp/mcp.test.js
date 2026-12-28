@@ -345,3 +345,26 @@ describe('Explicit MCP destinations', () => {
       'https://api.example.invalid/v2');
   });
 });
+
+describe('MCP timeout configuration regression', () => {
+  for (const name of ['MCP_MAX_TIMEOUT_SECONDS', 'MCP_TIMEOUT_MS']) {
+    it(`rejects invalid values for ${name}`, () => {
+      for (const value of ['0', '-1', '1.5', 'NaN', 'Infinity', 'abc', '2147483648', ' ']) {
+        assert.throws(
+          () => loadMcpConfig({ API_BASE_URL: 'https://api.example.com', [name]: value }),
+          new RegExp(name)
+        );
+      }
+    });
+  }
+
+  it('preserves explicit positive integer timeouts', () => {
+    const cfg = loadMcpConfig({
+      API_BASE_URL: 'https://api.example.com',
+      MCP_MAX_TIMEOUT_SECONDS: '60',
+      MCP_TIMEOUT_MS: '1000',
+    });
+    assert.equal(cfg.maxTimeoutSeconds, 60);
+    assert.equal(cfg.timeoutMs, 1000);
+  });
+});
