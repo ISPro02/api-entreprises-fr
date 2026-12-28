@@ -11,3 +11,23 @@ Run `npm ci --ignore-scripts`, `npm run lint -- --max-warnings=0`, `npm run test
 - Run the release checks on the exact branch commit tagged [sepolia]. Confirm the transfer receipt step actually ran. Test webhook fixtures use local test signatures. Sandbox payment checks are separate from public webhook delivery.
 - After a faucet HTTP 429, avoid repeated funding requests. For a new commit during the quota window use [sepolia-on-rerun]. The first run checks discovery only and cannot authorize a merge. After quota recovery re-run only that commit's trusted CDP job. Check the successful settlement step and transfer receipt in the new attempt. A later commit needs its own evidence. [source-check] additionally tests one Business lookup against the public French company API without logging the response.
 - A passing suite is scoped to the tested code. Public endpoints, externally configured auto-deploys and service credentials require separate verification.
+
+## Local MCP budget durability and recovery
+
+The stdio signer records spending before releasing a signed authorization. Use one
+private, existing home directory on a local filesystem for every process using
+the same payer and chain. Do not copy or reset the budget to work around limits.
+On POSIX systems the signer synchronizes the parent directory and budget file
+before returning a signature; the regression tests simulate parent-directory
+sync failure. Windows skips directory fsync, so equivalent power-loss durability
+has not been established there. Remote MCP uses the authenticated account ledger
+instead, and must not use a shared signing key or this local store.
+
+If an abandoned lock remains, stop all signers for that payer and chain and
+preserve the budget file and lock contents offline. Reconcile any pending signed
+authorizations and settlement receipts before resuming; never reduce the
+recorded spend based solely on a missing response. If both the committed amount
+and pending amount are valid, retain at least the larger amount. If either is
+unreadable or the correct amount cannot be established, leave signing disabled
+until manually reconciled. The lock deliberately fails closed; do not remove it
+while any signer is running.
