@@ -5,6 +5,12 @@ const path = require('node:path');
 const os = require('node:os');
 const { PaymentPolicyError } = require('../utils/errors');
 
+function syncDirectory(directory) {
+  if (process.platform === 'win32') return;
+  const fd = fs.openSync(directory, 'r');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
 // Only the local stdio signer uses this store. All processes for a payer and
 // chain must share the same private home directory on a local filesystem.
 function chargeLocalBudget({ payer, chainId, amount, limit }, home = os.homedir()) {
@@ -19,6 +25,9 @@ function chargeLocalBudget({ payer, chainId, amount, limit }, home = os.homedir(
     const stat = fs.lstatSync(dir);
     if (!stat.isDirectory() || (process.getuid &&
         (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))) throw new Error();
+    // Persist the directory entry in its parent, not just the budget file.
+    // Always sync, including when another process just created the directory.
+    syncDirectory(home);
     fs.mkdirSync(lock, { mode: 0o700 });
   } catch {
     throw new PaymentPolicyError('Local payment budget unavailable or locked.');
@@ -47,10 +56,7 @@ function chargeLocalBudget({ payer, chainId, amount, limit }, home = os.homedir(
       fs.closeSync(fd);
     }
     fs.renameSync(tmp, file);
-    if (process.platform !== 'win32') {
-      const directory = fs.openSync(dir, 'r');
-      try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
-    }
+    syncDirectory(dir);
     writing = false;
   } finally {
     // An ambiguous write leaves a lock for manual reconciliation.
