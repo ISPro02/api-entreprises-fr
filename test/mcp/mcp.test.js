@@ -358,6 +358,12 @@ describe('MCP timeout configuration regression', () => {
     });
   }
 
+  it('enforces the absolute x402 authorization timeout ceiling', () => {
+    const env = { API_BASE_URL: 'https://api.example.com' };
+    assert.equal(loadMcpConfig({ ...env, MCP_MAX_TIMEOUT_SECONDS: '300' }).maxTimeoutSeconds, 300);
+    assert.throws(() => loadMcpConfig({ ...env, MCP_MAX_TIMEOUT_SECONDS: '301' }), /MCP_MAX_TIMEOUT_SECONDS/);
+  });
+
   it('preserves explicit positive integer timeouts', () => {
     const cfg = loadMcpConfig({
       API_BASE_URL: 'https://api.example.com',
