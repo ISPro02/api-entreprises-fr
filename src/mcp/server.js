@@ -74,6 +74,10 @@ function loadMcpConfig(env = process.env) {
     }
   }
 
+  if (maxTimeoutSeconds > LIMITS.MAX_X402_TIMEOUT_SECONDS) {
+    throw new Error(`MCP_MAX_TIMEOUT_SECONDS must not exceed ${LIMITS.MAX_X402_TIMEOUT_SECONDS}.`);
+  }
+
   // Aucune signature automatique par défaut sans opt-in EXPLICITE
   const autoPayOptIn = env.MCP_ALLOW_AUTO_PAY === 'true';
   const evmPrivateKey = env.MCP_EVM_PRIVATE_KEY ? env.MCP_EVM_PRIVATE_KEY.trim() : null;
