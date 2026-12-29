@@ -12,7 +12,7 @@ const {
   decimalToAtomicUnits,
   atomicUnitsToDecimal,
 } = require('../utils/validators');
-const { fetchWithTimeout, readJsonWithLimit, readBodyWithLimit } = require('../utils/http');
+const { fetchWithTimeout, readJsonWithLimit } = require('../utils/http');
 const { chargeLocalBudget } = require('./localBudget');
 const { businessMode, resolveFiles } = require('../config/business');
 const { PaymentPolicyError } = require('../utils/errors');
@@ -186,19 +186,6 @@ function createDefaultPaymentSigner(privateKey, networkConfig, limit) {
 }
 
 /**
- * Formate une réponse de texte d'erreur tronquée pour éviter l'inondation du contexte LLM.
- */
-async function readTruncatedError(response, maxChars = 500) {
-  try {
-    const raw = await readBodyWithLimit(response, 32 * 1024);
-    const cleaned = raw.replace(/\s+/g, ' ').trim();
-    return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars)}…` : cleaned;
-  } catch {
-    return `HTTP ${response.status}`;
-  }
-}
-
-/**
  * Fabrique un serveur MCP complet et injectable (testable sans Stdio ni réseau).
  *
  * @param {object} [options]
@@ -280,9 +267,8 @@ function createMcpServerInstance(options = {}) {
       });
 
       if (!response.ok) {
-        const snippet = await readTruncatedError(response);
         return {
-          content: [{ type: 'text', text: `Erreur API HTTP ${response.status} : ${snippet}` }],
+          content: [{ type: 'text', text: `Erreur API HTTP ${response.status}` }],
           isError: true,
         };
       }
@@ -291,10 +277,10 @@ function createMcpServerInstance(options = {}) {
       return {
         content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
       };
-    } catch (err) {
-      logger.error({ errMessage: err.message }, 'Erreur search_french_companies');
+    } catch {
+      logger.error({}, 'Erreur search_french_companies');
       return {
-        content: [{ type: 'text', text: `Erreur lors de l'aperçu de recherche : ${err.message}` }],
+        content: [{ type: 'text', text: `Erreur lors de l'aperçu de recherche.` }],
         isError: true,
       };
     }
@@ -371,15 +357,14 @@ function createMcpServerInstance(options = {}) {
               payErr instanceof PaymentPolicyError
                 ? {
                     code: payErr.code,
-                    message: payErr.message,
-                    details: payErr.details,
+                    message: 'Payment policy rejected the request.',
                   }
                 : {
                     code: 'AUTO_PAYMENT_FAILED',
-                    message: payErr.message,
+                    message: 'Automatic payment failed.',
                   };
             logger.warn(
-              { errMessage: payErr.message, code: payErr.code || 'AUTO_PAYMENT_FAILED' },
+              { code: payErr instanceof PaymentPolicyError ? 'PAYMENT_POLICY_VIOLATION' : 'AUTO_PAYMENT_FAILED' },
               'Paiement automatique x402 refusé ou échoué'
             );
           }
@@ -414,7 +399,7 @@ function createMcpServerInstance(options = {}) {
             option_credits_stripe:
               "Définissez la variable d'environnement API_KEY avec votre clé API alimentée par crédits Stripe Checkout.",
             option_x402_auto_pay:
-              'Pour activer le paiement automatique x402 (non activé par défaut), définissez explicitement MCP_ALLOW_AUTO_PAY=true, MCP_ALLOWED_PAY_TO=<adresse_officielle>, MCP_ALLOWED_NETWORK=eip155:8453 et MCP_EVM_PRIVATE_KEY=<cle_hot_wallet_dediee>.',
+              `Pour activer le paiement automatique x402 (non activé par défaut), définissez explicitement MCP_ALLOW_AUTO_PAY=true, MCP_ALLOWED_PAY_TO=<adresse_officielle>, MCP_ALLOWED_NETWORK=${mcpConfig.networkConfig.caip2} et MCP_EVM_PRIVATE_KEY=<cle_hot_wallet_dediee>.`,
             option_x402_manual:
               'Vous pouvez également fournir une autorisation pré-signée à usage unique via X_PAYMENT.',
           },
@@ -429,9 +414,8 @@ function createMcpServerInstance(options = {}) {
 
       // 4. Gestion propre des autres erreurs HTTP
       if (!response.ok) {
-        const snippet = await readTruncatedError(response);
         return {
-          content: [{ type: 'text', text: `Erreur API HTTP ${response.status} : ${snippet}` }],
+          content: [{ type: 'text', text: `Erreur API HTTP ${response.status}` }],
           isError: true,
         };
       }
@@ -444,10 +428,10 @@ function createMcpServerInstance(options = {}) {
       return {
         content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
       };
-    } catch (error) {
-      logger.error({ errMessage: error.message }, 'Exception interne MCP verify_french_company');
+    } catch {
+      logger.error({}, 'Exception interne MCP verify_french_company');
       return {
-        content: [{ type: 'text', text: `Erreur lors de l'exécution de la requête : ${error.message}` }],
+        content: [{ type: 'text', text: `Erreur lors de l'exécution de la requête.` }],
         isError: true,
       };
     }
