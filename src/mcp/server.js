@@ -148,11 +148,12 @@ function parsePaymentReceipt(response) {
   if (!raw) return null;
   try {
     const decoded = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'));
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return null;
     return {
-      success: decoded.success ?? null,
-      transaction: decoded.transaction || null,
-      network: decoded.network || null,
-      payer: decoded.payer || null,
+      success: typeof decoded.success === 'boolean' ? decoded.success : null,
+      transaction: typeof decoded.transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(decoded.transaction) ? decoded.transaction : null,
+      network: typeof decoded.network === 'string' && ['eip155:8453', 'eip155:84532', 'base', 'base-sepolia'].includes(decoded.network) ? decoded.network : null,
+      payer: typeof decoded.payer === 'string' && isValidEvmAddress(decoded.payer) ? decoded.payer : null,
     };
   } catch {
     return null;
