@@ -34,3 +34,25 @@ for (const mode of ['http', 'exception']) {
     }
   });
 }
+
+test('MCP receipt rejects arbitrary nested and string values', () => {
+  const { parsePaymentReceipt } = require('../../src/mcp/server');
+  const response = new Response('{}', { headers: {
+    'payment-response': Buffer.from(JSON.stringify({
+      success: marker, transaction: { secret: marker }, network: marker, payer: marker
+    })).toString('base64')
+  } });
+  assert.deepEqual(parsePaymentReceipt(response), {
+    success: null, transaction: null, network: null, payer: null
+  });
+});
+
+test('MCP receipt preserves valid Base Sepolia settlement metadata', () => {
+  const { parsePaymentReceipt } = require('../../src/mcp/server');
+  const receipt = { success: true, transaction: '0x' + 'a'.repeat(64),
+    network: 'eip155:84532', payer: '0x' + '1'.repeat(40) };
+  const response = new Response('{}', { headers: {
+    'x-payment-response': Buffer.from(JSON.stringify(receipt)).toString('base64')
+  } });
+  assert.deepEqual(parsePaymentReceipt(response), receipt);
+});
