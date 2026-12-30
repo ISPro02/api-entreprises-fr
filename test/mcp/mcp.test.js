@@ -113,7 +113,7 @@ describe('MCP Server Security & Policy', () => {
   it('signe un challenge conforme et retourne le reçu de paiement PAYMENT-RESPONSE', async () => {
     let callCount = 0;
     const receipt = Buffer.from(
-      JSON.stringify({ success: true, transaction: '0xabc123', network: 'eip155:8453' })
+      JSON.stringify({ success: true, transaction: '0x' + 'ab'.repeat(32), network: 'eip155:8453' })
     ).toString('base64');
 
     const mcp = createMcpServerInstance({
@@ -161,7 +161,7 @@ describe('MCP Server Security & Policy', () => {
     assert.equal(result.isError, undefined);
     const parsed = JSON.parse(result.content[0].text);
     assert.equal(parsed.siren, '552032534');
-    assert.equal(parsed.payment_receipt.transaction, '0xabc123');
+    assert.equal(parsed.payment_receipt.transaction, '0x' + 'ab'.repeat(32));
     assert.equal(callCount, 2);
   });
 });
