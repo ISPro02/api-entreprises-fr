@@ -1,0 +1,393 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'feat/**', 'fix/**', 'refonte/**']
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  business-installation:
+    name: Business private Docker installation and recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Test installation with disposable volumes and local company fixtures
+        env:
+          BUSINESS_SOURCE_CHECK: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[source-check]') }}
+        run: bash test/business/installation.sh
+
+  quality-and-tests:
+    name: Lint, Tests & Security Audit
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: testuser
+          POSTGRES_PASSWORD: testpass
+          POSTGRES_DB: entreprises_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U testuser -d entreprises_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies cleanly
+        run: npm ci --ignore-scripts
+
+      - name: Check for committed secrets / sensitive files
+        run: |
+          if git ls-files | grep -E '(^|/)\.env$|\.pem$|\.key$|\.p12$'; then
+            echo "ERROR: Sensitive file tracked in Git!"
+            exit 1
+          fi
+
+      - name: Lint code (ESLint)
+        run: npm run lint -- --max-warnings=0
+
+      - name: Smoke test local HTTP and MCP startup
+        run: npm run test:smoke
+
+      - name: Run automated test suite (no real payments)
+        env:
+          TEST_DATABASE_URL: postgresql://testuser:testpass@localhost:5432/entreprises_test
+          NODE_ENV: test
+          LOG_LEVEL: silent
+        run: npm test
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Load test REST and verify PostgreSQL ledger backup and restore
+        timeout-minutes: 3
+        env:
+          PGPASSWORD: testpass
+        run: |
+          set -euo pipefail
+          node test/database/restore-load.js seed
+          docker exec ${{ job.services.postgres.id }} pg_dump -U testuser -Fc entreprises_test > "$RUNNER_TEMP/entreprises.dump"
+          docker exec ${{ job.services.postgres.id }} createdb -U testuser entreprises_restore
+          docker exec -i ${{ job.services.postgres.id }} pg_restore -U testuser -d entreprises_restore --exit-on-error < "$RUNNER_TEMP/entreprises.dump"
+          node test/database/restore-load.js verify
+          rm -f "$RUNNER_TEMP/entreprises.dump"
+
+  neon-staging:
+    name: Neon staging migration smoke test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/refonte/stripe-x402-validation' && github.repository == 'ISPro02/api-entreprises-fr'
+    runs-on: ubuntu-latest
+    needs: quality-and-tests
+    timeout-minutes: 10
+    concurrency:
+      group: neon-staging-migrations
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Verify TLS and run migrations twice
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+          DATABASE_SSL: 'true'
+          NODE_ENV: test
+          LOG_LEVEL: silent
+        run: |
+          node <<'NODE'
+          const { createPool } = require('./src/database/pool');
+          const { runMigrations } = require('./src/database/migrate');
+          const assert = require('node:assert/strict');
+          let stage = 'parse connection URL';
+          async function main() {
+            const raw = (process.env.DATABASE_URL || '').trim();
+            stage = 'check secret presence';
+            assert.ok(raw);
+            stage = 'parse PostgreSQL URI';
+            const normalized = raw.replace(/^psql\s+/, '').replace(/^(['"])(.*)\1$/, '$2');
+            const url = new URL(normalized);
+            stage = 'check PostgreSQL protocol';
+            assert.ok(['postgresql:', 'postgres:'].includes(url.protocol));
+            stage = 'check Neon hostname';
+            assert.ok(url.hostname.endsWith('.neon.tech'));
+            stage = 'check TLS mode';
+            assert.ok(['require', 'verify-ca', 'verify-full', null].includes(url.searchParams.get('sslmode')));
+            url.searchParams.delete('channel_binding');
+            url.searchParams.delete('sslmode');
+            const pool = createPool({ DATABASE_URL: url.toString(), DATABASE_SSL: true });
+            try {
+              stage = 'establish PostgreSQL connection';
+              const client = await pool.connect();
+              try {
+                stage = 'verify client TLS authorization';
+                const stream = client.connection.stream;
+                assert.equal(stream.encrypted, true);
+                assert.equal(stream.authorized, true);
+                assert.ok(['TLSv1.2', 'TLSv1.3'].includes(stream.getProtocol()));
+                await client.query('SELECT 1');
+              } finally {
+                client.release();
+              }
+              stage = 'verify PostgreSQL version';
+              const version = await pool.query('SHOW server_version_num');
+              assert.equal(Math.floor(Number(version.rows[0].server_version_num) / 10000), 16);
+              stage = 'apply migrations';
+              await runMigrations(pool);
+              stage = 'verify migration idempotency';
+              const second = await runMigrations(pool);
+              assert.equal(second.applied.length, 0);
+              assert.ok(second.skipped.length > 0);
+              console.log('Neon TLS, PostgreSQL 16 and migration idempotency verified');
+            } finally {
+              await pool.end();
+            }
+          }
+          main().catch((err) => {
+            const allowed = ['28P01', '28000', '3D000', '42501', 'ENOTFOUND', 'ECONNREFUSED', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN', 'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_ASSERTION'];
+            const code = allowed.includes(err.code) ? err.code : 'OTHER';
+            console.error('Neon staging validation failed at: ' + stage + ' (' + code + ')');
+            process.exitCode = 1;
+          });
+          NODE
+
+  stripe-staging:
+    name: Stripe sandbox price and checkout smoke test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/refonte/stripe-x402-validation' && github.repository == 'ISPro02/api-entreprises-fr'
+    runs-on: ubuntu-latest
+    needs: quality-and-tests
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Validate sandbox price and create temporary checkout
+        env:
+          STRIPE_SECRET_KEY: ${{ secrets.STAGING_STRIPE_SECRET_KEY }}
+          STRIPE_PRICE_ID: ${{ secrets.STAGING_STRIPE_PRICE_ID }}
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const Stripe = require('stripe');
+          let stage = 'validate test credentials';
+          async function main() {
+            assert.match(process.env.STRIPE_SECRET_KEY || '', /^(sk|rk)_test_/);
+            assert.match(process.env.STRIPE_PRICE_ID || '', /^price_/);
+            const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, { maxNetworkRetries: 1, timeout: 15000 });
+            stage = 'retrieve sandbox price';
+            const price = await stripe.prices.retrieve(process.env.STRIPE_PRICE_ID);
+            assert.equal(price.livemode, false);
+            assert.equal(price.active, true);
+            assert.equal(price.type, 'one_time');
+            assert.equal(price.currency, 'eur');
+            assert.equal(price.unit_amount, 900);
+            stage = 'create test checkout';
+            const session = await stripe.checkout.sessions.create({
+              mode: 'payment',
+              line_items: [{ price: price.id, quantity: 1 }],
+              success_url: 'https://example.com/success',
+              cancel_url: 'https://example.com/cancel'
+            });
+            try {
+              assert.equal(session.livemode, false);
+              assert.equal(session.amount_total, 900);
+              assert.equal(session.payment_status, 'unpaid');
+            } finally {
+              stage = 'expire unpaid test checkout';
+              await stripe.checkout.sessions.expire(session.id);
+            }
+            console.log('Stripe test price and temporary unpaid checkout verified');
+            stage = 'create unconfirmed sandbox payment intent';
+            let pending;
+            try {
+              pending = await stripe.paymentIntents.create({
+                amount: price.unit_amount, currency: price.currency,
+                automatic_payment_methods: { enabled: true, allow_redirects: 'never' }
+              });
+            } catch (err) {
+              const msg = String(err.message || '');
+              const categories = [
+                [/minimum|maximum|too small|too large/i, 'amount constraint'],
+                [/capabilit|not activated|not enabled|not available/i, 'account capability'],
+                [/payment.method|automatic.payment/i, 'payment method configuration'],
+                [/api version|unknown parameter/i, 'API compatibility'],
+                [/account|business|country/i, 'account configuration'],
+                [/permission|restricted/i, 'credential permission']
+              ];
+              console.error('Stripe creation category: ' + (categories.find(([pattern]) => pattern.test(msg))?.[1] || 'unclassified'));
+              throw err;
+            }
+            assert.equal(pending.livemode, false);
+            stage = 'confirm sandbox payment intent';
+            let intent;
+            try {
+              intent = await stripe.paymentIntents.confirm(pending.id, {
+                payment_method: 'pm_card_visa',
+                return_url: 'https://example.com/return'
+              });
+            } catch (err) {
+              // Emit only fixed diagnostic categories, never provider messages or objects.
+              const msg = String(err.message || '');
+              const categories = [
+                [/test mode|test card|test payment/i, 'test-mode restriction'],
+                [/payment method.*(attach|customer)/i, 'payment-method attachment'],
+                [/capabilit|not activated|not enabled/i, 'account capability'],
+                [/mandate|consent/i, 'mandate or consent'],
+                [/return.url|redirect/i, 'redirect configuration'],
+                [/api version|unknown parameter/i, 'API compatibility']
+              ];
+              console.error('Stripe confirmation category: ' + (categories.find(([pattern]) => pattern.test(msg))?.[1] || 'unclassified'));
+              try {
+                const current = await stripe.paymentIntents.retrieve(pending.id);
+                if (['requires_payment_method', 'requires_confirmation', 'requires_action', 'requires_capture'].includes(current.status)) {
+                  await stripe.paymentIntents.cancel(pending.id);
+                }
+              } catch { console.error('Sandbox intent cleanup could not be verified'); }
+              throw err;
+            }
+            assert.equal(intent.livemode, false);
+            assert.equal(intent.status, 'succeeded');
+            assert.equal(intent.amount_received, 900);
+            stage = 'refund sandbox payment';
+            let refund = await stripe.refunds.create({ payment_intent: intent.id }, { idempotencyKey: 'sandbox-refund-' + intent.id });
+            stage = 'verify sandbox refund amount and payment linkage';
+            // Refund objects do not expose livemode consistently. Verify the
+            // linked charge and PaymentIntent instead, using test-only credentials.
+            assert.equal(refund.amount, 900);
+            assert.equal(refund.currency, 'eur');
+            assert.equal(refund.payment_intent, intent.id);
+            assert.equal(typeof refund.charge, 'string');
+            stage = 'verify refunded charge sandbox mode';
+            const charge = await stripe.charges.retrieve(refund.charge);
+            assert.equal(charge.livemode, false);
+            assert.equal(charge.payment_intent, intent.id);
+            assert.equal(charge.currency, 'eur');
+            if (refund.livemode !== undefined) assert.equal(refund.livemode, false);
+            stage = 'await sandbox refund settlement';
+            for (let attempt = 0; attempt < 30 && refund.status === 'pending'; attempt++) {
+              await new Promise(resolve => setTimeout(resolve, 2000));
+              refund = await stripe.refunds.retrieve(refund.id);
+            }
+            console.log('Sandbox refund status: ' + (['succeeded', 'pending', 'failed', 'canceled', 'requires_action'].includes(refund.status) ? refund.status : 'unknown'));
+            assert.equal(refund.status, 'succeeded');
+            console.log('Stripe sandbox payment and full refund verified');
+          }
+          main().catch((err) => { const allowed = ['parameter_unknown', 'parameter_missing', 'payment_intent_authentication_failure', 'card_declined', 'payment_intent_unexpected_state', 'payment_method_unactivated', 'account_invalid', 'permission_denied', 'api_key_expired', 'resource_missing', 'invalid_request_error', 'payment_method_provider_decline', 'payment_method_invalid_parameter', 'account_country_invalid_address', 'payment_method_not_available', 'ERR_ASSERTION']; console.error('Stripe sandbox validation failed at: ' + stage + ' (' + (allowed.includes(err.code) ? err.code : 'OTHER') + '; param=' + (['payment_method','payment_method_types','payment_method_options','return_url','currency','amount','confirm','customer','description'].includes(err.param) ? err.param : 'OTHER') + '; type=' + (['StripeInvalidRequestError','StripeCardError','StripePermissionError','StripeAuthenticationError','StripeAPIError','StripeConnectionError','StripeRateLimitError'].includes(err.type) ? err.type : 'OTHER') + '; status=' + (Number.isInteger(err.statusCode) ? err.statusCode : 0) + ')'); process.exitCode = 1; });
+          NODE
+
+  cdp-staging:
+    name: CDP authenticated Base Sepolia capability check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/refonte/stripe-x402-validation' && github.repository == 'ISPro02/api-entreprises-fr'
+    runs-on: ubuntu-latest
+    needs: quality-and-tests
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Check authenticated facilitator without settlement
+        env:
+          CDP_API_KEY_ID: ${{ secrets.STAGING_CDP_API_KEY_ID }}
+          CDP_API_KEY_SECRET: ${{ secrets.STAGING_CDP_API_KEY_SECRET }}
+          X402_PAY_TO: ${{ secrets.STAGING_X402_PAY_TO }}
+          NETWORK: base-sepolia
+          NODE_ENV: test
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const { loadConfig } = require('./src/config/env');
+          const { createFacilitatorClient } = require('./src/payments/x402/cdpFacilitator');
+          let stage = 'validate sandbox configuration';
+          async function main() {
+            const config = loadConfig();
+            assert.equal(config.networkConfig.isTestnet, true);
+            assert.ok(config.CDP_API_KEY_ID && config.CDP_API_KEY_SECRET && config.X402_PAY_TO);
+            stage = 'authenticated supported request';
+            const client = createFacilitatorClient(config);
+            const supported = await client.getSupported();
+            stage = 'verify Base Sepolia exact scheme';
+            assert.ok(supported.kinds.some(k => k.network === 'eip155:84532' && k.scheme === 'exact' && k.x402Version === 2));
+            console.log('Authenticated CDP Base Sepolia x402 v2 capability verified');
+          }
+          main().catch(() => { console.error('CDP sandbox validation failed at: ' + stage); process.exitCode = 1; });
+          NODE
+
+      - name: Report pending settlement when the test faucet is rate limited
+        if: contains(github.event.head_commit.message, '[sepolia-on-rerun]') && github.run_attempt == 1
+        run: |
+          echo 'Base Sepolia settlement pending. Re-run the CDP job after the faucet quota resets. Do not merge this attempt.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify and settle test USDC with an ephemeral payer
+        if: contains(github.event.head_commit.message, '[sepolia]') || (contains(github.event.head_commit.message, '[sepolia-on-rerun]') && github.run_attempt > 1)
+        env:
+          CDP_API_KEY_ID: ${{ secrets.STAGING_CDP_API_KEY_ID }}
+          CDP_API_KEY_SECRET: ${{ secrets.STAGING_CDP_API_KEY_SECRET }}
+          X402_PAY_TO: ${{ secrets.STAGING_X402_PAY_TO }}
+          NETWORK: base-sepolia
+          NODE_ENV: test
+        run: node test/x402/sepolia-smoke.js
+
+  registry-validation:
+    name: Validate MCP registry metadata (test fixture only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate isolated manifest with official publisher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/prepare-registry.js --fixture
+          work="$(mktemp -d)"
+          mv server.fixture.json "$work/server.json"
+          cd "$work"
+          release=https://api.github.com/repos/modelcontextprotocol/registry/releases/tags/v1.8.42
+          asset=mcp-publisher_linux_amd64.tar.gz
+          digest="$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$release" | jq -er --arg name "$asset" '.assets[] | select(.name == $name) | .digest | select(startswith("sha256:"))')"
+          unset GH_TOKEN
+          curl -fsSL --retry 3 "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.42/$asset" -o publisher.tgz
+          echo "${digest#sha256:}  publisher.tgz" | sha256sum --check
+          tar -xzf publisher.tgz mcp-publisher
+          ./mcp-publisher validate

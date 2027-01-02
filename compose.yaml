@@ -1,0 +1,89 @@
+name: entreprises-business
+
+x-app: &app
+  image: ${COMPOSE_PROJECT_NAME}-app:local
+  pull_policy: never
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 128
+  logging:
+    driver: local
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  init:
+    <<: *app
+    build: .
+    user: "0:0"
+    network_mode: none
+    command: ["node", "scripts/business-init.js"]
+    volumes:
+      - owner:/run/owner
+      - credentials:/run/business
+
+  db:
+    image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+    network_mode: none
+    command: ["postgres", "-c", "listen_addresses=", "-c", "log_parameter_max_length_on_error=0"]
+    environment:
+      POSTGRES_DB: entreprises
+      POSTGRES_PASSWORD_FILE: /run/owner/password
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - data:/var/lib/postgresql/data
+      - socket:/var/run/postgresql
+      - owner:/run/owner:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$$(head -n 1 /var/lib/postgresql/data/postmaster.pid)\" = 1 && pg_isready -h /var/run/postgresql -U postgres -d entreprises"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *app
+    logging:
+      driver: none
+    network_mode: none
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["node", "scripts/business-admin.js", "migrate"]
+    volumes:
+      - socket:/var/run/postgresql:ro
+      - owner:/run/owner:ro
+      - credentials:/run/business:ro
+
+  api:
+    <<: *app
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${BUSINESS_PORT:-3000}:3000"
+    environment:
+      BUSINESS_DB_PASSWORD_FILE: /run/business/password
+      API_KEY_PEPPER_FILE: /run/business/pepper
+      MCP_HTTP_ENABLED: "${BUSINESS_MCP_HTTP:-false}"
+    volumes:
+      - socket:/var/run/postgresql:ro
+      - credentials:/run/business:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      start_period: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+volumes:
+  data:
+  credentials:
+  owner:
+  socket:
