@@ -171,12 +171,24 @@ function createDefaultPaymentSigner(privateKey, networkConfig, limit) {
 
   const account = privateKeyToAccount(privateKey);
   const client = new x402Client();
-  registerExactEvmScheme(client, { signer: account });
+  registerExactEvmScheme(client, { signer: account, networks: [networkConfig.caip2] });
   const httpClient = new x402HTTPClient(client);
 
   return {
     async signPayment(challenge, requirement, amount) {
-      const paymentPayload = await httpClient.createPaymentPayload({ ...challenge, accepts: [requirement] });
+      // Do not forward server-supplied extension declarations to the signer.
+      const paymentPayload = await httpClient.createPaymentPayload({
+        x402Version: challenge.x402Version, resource: challenge.resource, accepts: [requirement],
+      });
+      const authorization = paymentPayload.payload?.authorization;
+      if (paymentPayload.x402Version !== challenge.x402Version ||
+          !authorization || typeof authorization.value !== 'string' ||
+          !/^\d+$/.test(authorization.value) || BigInt(authorization.value) !== amount ||
+          !isValidEvmAddress(authorization.from) || authorization.from.toLowerCase() !== account.address.toLowerCase() ||
+          !isValidEvmAddress(authorization.to) || authorization.to.toLowerCase() !== requirement.payTo.toLowerCase() ||
+          Object.keys(paymentPayload.extensions || {}).length !== 0) {
+        throw new PaymentPolicyError('Signed authorization does not match the reserved budget.');
+      }
       const headers = httpClient.encodePaymentSignatureHeader(paymentPayload);
       // Commit before releasing a usable authorization to the HTTP caller.
       chargeLocalBudget({ payer: account.address, chainId: networkConfig.chainId, amount, limit });

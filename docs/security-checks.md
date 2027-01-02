@@ -14,7 +14,12 @@ Run `npm ci --ignore-scripts`, `npm run lint -- --max-warnings=0`, `npm run test
 
 ## Local MCP budget durability and recovery
 
-The stdio signer records spending before releasing a signed authorization. Use one
+The stdio signer records spending before releasing a signed authorization. The
+v1 `maxAmountRequired` and v2 `amount` fields must match the signed amount;
+conflicting dual fields, missing time limits and non-EIP-3009 transfer methods
+are rejected. Server-declared extensions are not passed to the signer. The
+resulting authorization must match the payer, recipient and reserved amount
+before it is released. Manual payment mode remains separate. Use one
 private, existing home directory on a local filesystem for every process using
 the same payer and chain. Do not copy or reset the budget to work around limits.
 On POSIX systems the signer synchronizes the parent directory and budget file

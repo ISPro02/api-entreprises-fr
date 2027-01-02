@@ -147,8 +147,21 @@ class X402PaymentPolicy {
         continue;
       }
 
-      // 6. Montant présent et strictement borné
-      const rawAmount = req.amount ?? req.maxAmountRequired;
+      // Only a bounded EIP-3009 transfer may be signed. Permit2 and approval
+      // extensions have different authorization semantics and are not budgeted here.
+      if (req.extra?.assetTransferMethod !== undefined && req.extra.assetTransferMethod !== 'eip3009') {
+        rejectionReasons.push('unsupported asset transfer method');
+        continue;
+      }
+
+      // Match the exact field the SDK signs for each protocol version. In
+      // particular, a v1 challenge must not budget amount but sign maxAmountRequired.
+      const rawAmount = challenge.x402Version === 1 ? req.maxAmountRequired : req.amount;
+      if (req.amount !== undefined && req.maxAmountRequired !== undefined &&
+          BigInt(req.amount) !== BigInt(req.maxAmountRequired)) {
+        rejectionReasons.push('conflicting payment amounts');
+        continue;
+      }
       if (!rawAmount || !/^\d+$/.test(rawAmount)) {
         rejectionReasons.push('montant absent ou invalide');
         continue;
@@ -174,7 +187,7 @@ class X402PaymentPolicy {
       }
 
       // 8. Timeout de validité EIP-3009 borné
-      if (req.maxTimeoutSeconds !== undefined && req.maxTimeoutSeconds > this.maxTimeoutSeconds) {
+      if (req.maxTimeoutSeconds === undefined || req.maxTimeoutSeconds > this.maxTimeoutSeconds) {
         rejectionReasons.push(
           `maxTimeoutSeconds trop élevé: ${req.maxTimeoutSeconds}s (max: ${this.maxTimeoutSeconds}s)`
         );
@@ -183,7 +196,14 @@ class X402PaymentPolicy {
 
       return {
         x402Version: challenge.x402Version,
-        requirement: req,
+        requirement: {
+          ...req,
+          extra: req.extra && {
+            name: req.extra.name,
+            version: req.extra.version,
+            ...(req.extra.assetTransferMethod === 'eip3009' ? { assetTransferMethod: 'eip3009' } : {}),
+          },
+        },
         amountAtomic,
       };
     }
